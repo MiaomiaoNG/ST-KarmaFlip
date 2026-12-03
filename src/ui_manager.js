@@ -10,12 +10,15 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.38';
-const UPDATE_NOTICE_TEXT = `2026年11月22日更新内容：
+const UPDATE_NOTICE_VERSION = '1.2.39';
+const UPDATE_NOTICE_TEXT = `2026年12月3日更新内容：
+1.兼容 TT 2.5 的生成流接口，修复请求查看器有回复但聊天正文一直不出字的问题。
+`;
+const UPDATE_NOTICE_HISTORY_TEXT = `2026年11月22日更新内容：
 1.修复 TT 快捷按钮错误识别自身为宿主容器，导致重复出现 HierarchyRequestError 的问题；
 2.“重试”标签改用与“抽选”相同的主题色。
-`;
-const UPDATE_NOTICE_HISTORY_TEXT = `2026年11月15日更新内容：
+
+2026年11月15日更新内容：
 1.统一顺序检测和实际抽选的候选判断，减少界面更新的重复计算，并隔离插件主题变量和弹窗事件；
 2.修复请求发出后编辑 API 条目，导致取消、成功或失败日志记录到错误模型的问题。
 3.首次请求不计入自动重试上限，自动和手动重试及对应报错分别记录，并显示重试进度。

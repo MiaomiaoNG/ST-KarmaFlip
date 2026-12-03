@@ -5,6 +5,9 @@ import { makeId } from './compat.js';
 const OBSERVER_MARK = Symbol.for('ST-KarmaFlip.tauri-request-observer');
 const REQUEST_FIELD = 'karmaflip_observer_id';
 const GENERATE_COMMANDS = new Set(['generate_chat_completion', 'start_chat_completion_stream']);
+// TT 2.5 moved chat and text completion to shared stream commands.
+const STREAM_READ_COMMANDS = new Set(['read_chat_completion_stream', 'read_generation_stream']);
+const STREAM_CLOSE_COMMANDS = new Set(['close_chat_completion_stream', 'close_generation_stream']);
 
 function failureDetail(error) {
     const message = typeof error === 'string' ? error : String(error?.message || 'TT 请求失败');
@@ -39,6 +42,8 @@ function installObserver() {
     const registry = { requests: new Map(), streams: new Map() };
     const upstream = broker.invoke;
     const wrapper = async function karmaFlipTauriInvoke(command, args, ...rest) {
+        const isStreamRead = STREAM_READ_COMMANDS.has(command);
+        const isStreamClose = STREAM_CLOSE_COMMANDS.has(command);
         let observation = null;
         let forwardedArgs = args;
         if (GENERATE_COMMANDS.has(command) && args?.dto && typeof args.dto === 'object') {
@@ -57,7 +62,7 @@ function installObserver() {
                     registry.streams.set(args.streamId, observation);
                 }
             }
-        } else if (command === 'read_chat_completion_stream' || command === 'close_chat_completion_stream') {
+        } else if (isStreamRead || isStreamClose) {
             observation = registry.streams.get(args?.streamId) || null;
         }
         let result;
@@ -68,7 +73,7 @@ function installObserver() {
                 if (isCancellation(error, observation.signal)) observation.finish('cancelled');
                 // TT retries one failed cursor read itself. Do not count the
                 // first transport rejection as a generation failure.
-                else if (command !== 'read_chat_completion_stream' || ++observation.readFailures >= 2) {
+                else if (!isStreamRead || ++observation.readFailures >= 2) {
                     observation.finish('failure', failureDetail(error));
                 }
             }
@@ -76,7 +81,7 @@ function installObserver() {
         }
         if (!observation) return result;
         if (command === 'generate_chat_completion') observation.finish('success');
-        else if (command === 'read_chat_completion_stream') {
+        else if (isStreamRead) {
             observation.readFailures = 0;
             const events = Array.isArray(result?.events) ? result.events : [];
             for (const event of events) {
@@ -98,7 +103,7 @@ function installObserver() {
             else if (events.length === 0 && result?.status !== 'running') {
                 observation.finish('failure', 'TT 流式会话未收到正常终止事件');
             }
-        } else if (command === 'close_chat_completion_stream') observation.finish('cancelled');
+        } else if (isStreamClose) observation.finish('cancelled');
         return result;
     };
     Object.defineProperty(wrapper, OBSERVER_MARK, { value: registry });
