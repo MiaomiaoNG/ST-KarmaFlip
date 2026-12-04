@@ -10,12 +10,14 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.41';
+const UPDATE_NOTICE_VERSION = '1.2.43';
 const UPDATE_NOTICE_TEXT = `2026年12月4日更新内容：
 1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
 2.减少发包前的路由状态快照和正则处理，以及成功 JSON 响应的重复解析。
 3.修复旧配置迁移，确认新设置已保存后才清理旧副本，并移除已迁移的快捷方式总开关字段。
 4.支持从酒馆扩展管理器选择清理插件数据，普通卸载保留配置。
+5.缩小悬浮图标素材，减少首次加载和打开皮肤选择器时的下载与解码开销。
+6.点击酒馆的“暂停请求”时立即关闭本轮失败弹窗并结束请求等待。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月3日更新内容：
 1.兼容 TT 2.5 的生成流接口，修复请求查看器有回复但聊天正文一直不出字的问题。
@@ -3450,7 +3452,8 @@ function hoistModals() {
     }
 }
 
-function openFailureDecision(message, actions) {
+function openFailureDecision(message, actions, signal) {
+    if (signal?.aborted) return Promise.resolve('cancel');
     return new Promise(resolve => {
         const previousResolver = window.STKarmaFlip.failureResolver;
         if (typeof previousResolver === 'function') previousResolver('cancel');
@@ -3462,6 +3465,7 @@ function openFailureDecision(message, actions) {
             if (settled) return;
             settled = true;
             window.clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
             hideModal('kf-failure-modal');
             box.off('click.kfFailure');
             modal.off('click.kfFailureCancel');
@@ -3470,6 +3474,7 @@ function openFailureDecision(message, actions) {
             if (notify) showToast('已取消轮询', 'warning');
             resolve(value);
         };
+        const onAbort = () => finish('cancel');
         window.STKarmaFlip.failureResolver = value => finish(value || 'cancel');
         $('#kf-failure-message').text(message || '');
         for (const action of actions || []) {
@@ -3486,6 +3491,11 @@ function openFailureDecision(message, actions) {
             if (event.key === 'Escape') finish('cancel', true);
         });
         timer = window.setTimeout(() => finish('cancel', true), 8000);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) {
+            onAbort();
+            return;
+        }
         showModal('kf-failure-modal');
     });
 }

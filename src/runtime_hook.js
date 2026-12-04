@@ -711,13 +711,16 @@ function reportRuntimeError(stage, error) {
     showRuntimeToast('KarmaFlip 插件运行出错，本次请求将使用酒馆默认 API', 'error', 4200);
 }
 
-async function askFailureDecision(message, actions, fallback) {
+async function askFailureDecision(message, actions, fallback, signal) {
+    checkRequestSignal(signal);
     const opener = window.STKarmaFlip?.openFailureDecision;
     if (typeof opener !== 'function') {
         toast('warning', message);
         return fallback;
     }
-    return opener(message, actions);
+    const decision = await opener(message, actions, signal);
+    checkRequestSignal(signal);
+    return decision;
 }
 
 async function responseText(response) {
@@ -1216,6 +1219,7 @@ async function runForcedRetryPlan(input, init, pending) {
         `${forcedLabel} [${memberLabel(member)}] 已达到 ${maxFailures} 次重试上限，未切换其他 API；当前${retainedLabel}仍保留。`,
         [{ value: 'close', label: '关闭' }],
         'close',
+        init?.signal,
     );
     if (lastError) throw lastError;
     if (lastResponse) return lastResponse;
@@ -1320,6 +1324,7 @@ async function runRetryPlan(input, init, pending, onStatus) {
                 { value: 'cancel', label: '取消' },
             ],
             'switch',
+            init?.signal,
         );
         if (decision === 'cancel') break;
         if (decision === 'switch') {
@@ -1352,6 +1357,7 @@ async function runRetryPlan(input, init, pending, onStatus) {
                     { value: 'cancel-keep', label: '取消，不停用该API' },
                 ],
                 'use-next',
+                init?.signal,
             );
             if (nextDecision === 'use-next') {
                 if (pool.mode === 'random') disableMemberByFailure(state, currentMember);
