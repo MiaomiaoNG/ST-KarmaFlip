@@ -10,10 +10,12 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.40';
+const UPDATE_NOTICE_VERSION = '1.2.41';
 const UPDATE_NOTICE_TEXT = `2026年12月4日更新内容：
 1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
 2.减少发包前的路由状态快照和正则处理，以及成功 JSON 响应的重复解析。
+3.修复旧配置迁移，确认新设置已保存后才清理旧副本，并移除已迁移的快捷方式总开关字段。
+4.支持从酒馆扩展管理器选择清理插件数据，普通卸载保留配置。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月3日更新内容：
 1.兼容 TT 2.5 的生成流接口，修复请求查看器有回复但聊天正文一直不出字的问题。
@@ -108,6 +110,7 @@ let uiPersistenceReady = false;
 let chatShortcutRetryTimer = null;
 let chatShortcutObserver = null;
 let chatShortcutObserverTarget = null;
+let qrDataCleaned = false;
 let magicWandObserver = null;
 let mainPanelBaseHeight = 0;
 let keyboardEditReleaseTimer = null;
@@ -540,6 +543,18 @@ function unregisterQrAssistantShortcuts() {
     applyQrAssistantRefresh();
 }
 
+export function clearQrAssistantData() {
+    qrDataCleaned = true;
+    chatShortcutObserver?.disconnect();
+    window.clearTimeout(chatShortcutRetryTimer);
+    const settings = getQrAssistantSettings();
+    if (Array.isArray(settings?.whitelist)) {
+        const whitelist = settings.whitelist.filter(id => !QR_ASSISTANT_MANAGED_DOM_IDS.includes(id));
+        if (whitelist.length !== settings.whitelist.length) settings.whitelist = whitelist;
+    }
+    unregisterQrAssistantShortcuts();
+}
+
 function migrateQrAssistantWhitelistSession(state) {
     const qrSettings = getQrAssistantSettings();
     if (!Array.isArray(qrSettings?.whitelist)) return false;
@@ -903,6 +918,7 @@ function scheduleChatShortcutRetry(state, rerender, setStatus) {
 }
 
 function ensureChatShortcut(state, rerender, setStatus) {
+    if (qrDataCleaned) return;
     const [powerShortcut, modeShortcut, apiShortcut] = CHAT_SHORTCUTS;
     const powerEnabled = powerShortcut.isEnabled(state);
     const modeEnabled = modeShortcut.isEnabled(state);
@@ -1001,7 +1017,7 @@ function ensureChatShortcut(state, rerender, setStatus) {
 }
 
 function observeChatShortcutHost(state, rerender, setStatus) {
-    if (typeof MutationObserver === 'undefined') return;
+    if (qrDataCleaned || typeof MutationObserver === 'undefined') return;
     const target = getChatShortcutObserverTarget();
     if (!target) {
         if (chatShortcutObserver) chatShortcutObserver.disconnect();

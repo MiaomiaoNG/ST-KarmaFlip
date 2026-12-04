@@ -3,12 +3,15 @@ import { clearDiagnostics } from './runtime_diagnostics.js';
 
 const MODULE_KEY = 'STApiSwitcher';
 const OLD_STORAGE_KEY = 'karmaflip_state_v4';
+const LEGACY_STORAGE_KEYS = [OLD_STORAGE_KEY, 'karmaflip_state_v1'];
 const MAX_STORED_LOGS = 50;
 const DEFAULT_PERSIST_DELAY = 1200;
 let persistenceEnabled = false;
 let pendingPersist = false;
 let persistTimer = null;
 let cachedState = null;
+let legacyMigration = null;
+let detachedSettings = null;
 let enabledPersistDirty = false;
 let modePersistDirty = false;
 let lightPersistDirty = false;
@@ -80,10 +83,9 @@ function context() {
 }
 
 function extensionSettings() {
+    if (detachedSettings) return detachedSettings;
     const ctx = context();
-    if (!ctx.extensionSettings) ctx.extensionSettings = window.extension_settings || {};
-    if (!ctx.extensionSettings[MODULE_KEY]) ctx.extensionSettings[MODULE_KEY] = getDefaultState();
-    return ctx.extensionSettings;
+    return ctx.extensionSettings || window.extension_settings || {};
 }
 
 function copyModelOptions(list) {
@@ -232,6 +234,20 @@ function normalizeTheme(theme) {
     return normalized;
 }
 
+function normalizeShortcuts(raw) {
+    const { enabled, ...shortcuts } = raw || {};
+    return {
+        ...getDefaultState().shortcuts,
+        ...shortcuts,
+        modeEnabled: (shortcuts.modeEnabled ?? enabled) !== false,
+        powerEnabled: (shortcuts.powerEnabled ?? enabled) !== false,
+        apiEnabled: shortcuts.apiEnabled === true,
+        floatingAction: normalizeFloatingAction(shortcuts.floatingAction),
+        floatingSkin: normalizeFloatingSkin(shortcuts.floatingSkin),
+        floatingPosition: normalizeFloatingPosition(shortcuts.floatingPosition),
+    };
+}
+
 function findPoolEntry(source, poolId, entryId) {
     const pools = Array.isArray(source?.pools) ? source.pools : [];
     const activePool = pools.find(pool => pool.id === poolId) || pools[0];
@@ -271,19 +287,7 @@ function normalizeState(raw) {
         alertEnabled: !!s.failure?.alertEnabled,
         modelAlertEnabled: !!s.failure?.modelAlertEnabled,
     };
-    s.shortcuts = {
-        ...getDefaultState().shortcuts,
-        ...(s.shortcuts || {}),
-        modeEnabled: s.shortcuts?.modeEnabled ?? s.shortcuts?.enabled ?? true,
-        powerEnabled: s.shortcuts?.powerEnabled ?? s.shortcuts?.enabled ?? true,
-        apiEnabled: s.shortcuts?.apiEnabled ?? false,
-        floatingAction: normalizeFloatingAction(s.shortcuts?.floatingAction),
-        floatingSkin: normalizeFloatingSkin(s.shortcuts?.floatingSkin),
-        floatingPosition: normalizeFloatingPosition(s.shortcuts?.floatingPosition),
-    };
-    s.shortcuts.modeEnabled = s.shortcuts.modeEnabled !== false;
-    s.shortcuts.powerEnabled = s.shortcuts.powerEnabled !== false;
-    s.shortcuts.apiEnabled = s.shortcuts.apiEnabled === true;
+    s.shortcuts = normalizeShortcuts(s.shortcuts);
     s.ui = {
         ...getDefaultState().ui,
         ...(s.ui || {}),
@@ -308,7 +312,8 @@ function hasLegacyStateData(raw) {
     if (!raw || typeof raw !== 'object') return false;
     if (hasOwn(raw, 'logs')) return true;
     if (hasOwn(raw, 'runtime')) return true;
-    if (hasOwn(raw?.theme, 'blur')) return true;
+    if (hasOwn(raw?.theme, 'blur') || hasOwn(raw?.theme, 'brush')) return true;
+    if (hasOwn(raw?.shortcuts, 'enabled')) return true;
     const hasLegacyProvider = entry => ['openai', 'deepseek'].includes(String(entry?.provider || '').trim().toLowerCase());
     const pools = Array.isArray(raw.pools) ? raw.pools : [];
     if (pools.some(pool =>
@@ -404,7 +409,7 @@ function createPersistedState(source) {
     syncApiPresetsInPlace(base);
     const pools = Array.isArray(base.pools) && base.pools.length ? base.pools : [defaultPool()];
     const activePoolId = pools.find(pool => pool.id === base.activePoolId)?.id || pools[0].id;
-    const snapshot = {
+    return {
         version: 6,
         enabled: base.enabled !== false,
         activePoolId,
@@ -427,16 +432,7 @@ function createPersistedState(source) {
             alertEnabled: !!base?.failure?.alertEnabled,
             modelAlertEnabled: !!base?.failure?.modelAlertEnabled,
         },
-        shortcuts: {
-            ...getDefaultState().shortcuts,
-            ...(base.shortcuts || {}),
-            modeEnabled: base?.shortcuts?.modeEnabled ?? base?.shortcuts?.enabled ?? true,
-            powerEnabled: base?.shortcuts?.powerEnabled ?? base?.shortcuts?.enabled ?? true,
-            apiEnabled: base?.shortcuts?.apiEnabled ?? false,
-            floatingAction: normalizeFloatingAction(base?.shortcuts?.floatingAction),
-            floatingSkin: normalizeFloatingSkin(base?.shortcuts?.floatingSkin),
-            floatingPosition: normalizeFloatingPosition(base?.shortcuts?.floatingPosition),
-        },
+        shortcuts: normalizeShortcuts(base.shortcuts),
         ui: {
             ...getDefaultState().ui,
             ...(base.ui || {}),
@@ -444,10 +440,6 @@ function createPersistedState(source) {
             compactApiEntries: base?.ui?.compactApiEntries === true,
         },
     };
-    snapshot.shortcuts.modeEnabled = snapshot.shortcuts.modeEnabled !== false;
-    snapshot.shortcuts.powerEnabled = snapshot.shortcuts.powerEnabled !== false;
-    snapshot.shortcuts.apiEnabled = snapshot.shortcuts.apiEnabled === true;
-    return snapshot;
 }
 
 export function createExportSnapshot(state) {
@@ -456,44 +448,122 @@ export function createExportSnapshot(state) {
     return snapshot;
 }
 
+function readLocalStorage(key) {
+    try {
+        return localStorage.getItem(key);
+    } catch {
+        return null;
+    }
+}
+
+function removeLocalStorage(key) {
+    try {
+        localStorage.removeItem(key);
+    } catch {
+        // Storage may be unavailable in this host or browser profile.
+    }
+}
+
+function readLegacyLocalState() {
+    const text = readLocalStorage(OLD_STORAGE_KEY);
+    if (!text) return null;
+    try {
+        const state = JSON.parse(text);
+        const isEntryList = entries => Array.isArray(entries) && entries.every(entry => entry && typeof entry === 'object' && !Array.isArray(entry));
+        if (!Array.isArray(state?.pools) || !state.pools.length || !state.pools.every(pool => isEntryList(pool?.entries))) return null;
+        if (state.apiPresets != null && !isEntryList(state.apiPresets)) return null;
+        const theme = state.theme;
+        if (!theme?.preset && ['bgMain', 'bgSub', 'underline'].some(key => typeof theme?.[key] === 'string')) {
+            state.theme = { ...theme, preset: 'custom' };
+        }
+        return { text, snapshot: createPersistedState(normalizeState(state)) };
+    } catch {
+        return null;
+    }
+}
+
+function sameSettings(left, right) {
+    if (left === right) return true;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) !== Array.isArray(right)) return false;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length && keys.every(key => hasOwn(right, key) && sameSettings(left[key], right[key]));
+}
+
 export function loadState() {
     if (cachedState) return cachedState;
     const settings = extensionSettings();
     const rawState = settings[MODULE_KEY];
-    const legacyDetected = hasLegacyStateData(rawState);
-    const legacyLocalState = localStorage.getItem(OLD_STORAGE_KEY);
-    let migratedFromLocal = false;
-    if (!settings[MODULE_KEY]?.pools?.length) {
-        try {
-            if (legacyLocalState) {
-                settings[MODULE_KEY] = normalizeState(JSON.parse(legacyLocalState));
-                migratedFromLocal = true;
-            }
-        } catch {
-            settings[MODULE_KEY] = getDefaultState();
-        }
+    const current = createPersistedState(normalizeState(rawState));
+    const legacy = readLegacyLocalState();
+    const migratedFromLocal = legacy && (
+        !rawState || (!rawState.pools?.length && sameSettings(current, createPersistedState(getDefaultState())))
+    );
+    const cleaned = migratedFromLocal ? legacy.snapshot : current;
+    if (migratedFromLocal || (legacy && sameSettings(legacy.snapshot, current))) {
+        legacyMigration = { text: legacy.text, expected: migratedFromLocal ? null : legacy.snapshot };
     }
-    const cleaned = createPersistedState(settings[MODULE_KEY]);
     settings[MODULE_KEY] = cleaned;
     cachedState = normalizeState(cleaned);
-    if (legacyLocalState) {
-        try { localStorage.removeItem(OLD_STORAGE_KEY); } catch {}
-    }
-    if (legacyDetected || migratedFromLocal) {
+    if (hasLegacyStateData(rawState) || migratedFromLocal) {
         pendingState = cachedState;
         pendingPersist = true;
     }
     return cachedState;
 }
 
+function stopLegacyMigration() {
+    const migration = legacyMigration;
+    legacyMigration = null;
+    migration?.unsubscribe?.();
+}
+
+async function confirmLegacyMigration(migration) {
+    if (migration !== legacyMigration || !migration.expected || migration.verifying) return;
+    const { getRequestHeaders } = context();
+    if (typeof getRequestHeaders !== 'function') return;
+    const expected = migration.expected;
+    migration.verifying = true;
+    try {
+        // A debounced save is only a request to save. Read back the stored
+        // snapshot before removing localStorage's only recoverable copy.
+        const response = await fetch('/api/settings/get', { method: 'POST', headers: getRequestHeaders(), cache: 'no-store' });
+        if (!response.ok) return;
+        const { settings } = await response.json();
+        const saved = typeof settings === 'string' ? JSON.parse(settings) : settings;
+        if (migration !== legacyMigration || !sameSettings(saved?.extension_settings?.[MODULE_KEY], expected)) return;
+        if (readLocalStorage(OLD_STORAGE_KEY) === migration.text) removeLocalStorage(OLD_STORAGE_KEY);
+        stopLegacyMigration();
+    } catch {
+        // Keep the old copy if the host cannot confirm the saved settings.
+    } finally {
+        migration.verifying = false;
+    }
+}
+
+function watchLegacyMigration() {
+    const migration = legacyMigration;
+    if (!migration || migration.unsubscribe) return;
+    const { eventSource, event_types: eventTypes } = context();
+    const event = eventTypes?.SETTINGS_UPDATED;
+    if (event && typeof eventSource?.on === 'function' && typeof eventSource?.removeListener === 'function') {
+        const onSaved = () => { void confirmLegacyMigration(migration); };
+        eventSource.on(event, onSaved);
+        migration.unsubscribe = () => eventSource.removeListener(event, onSaved);
+    }
+    if (migration.expected) void confirmLegacyMigration(migration);
+}
+
 function persistSettings() {
+    if (detachedSettings) return;
     const ctx = context();
     if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
     else if (typeof window.saveSettingsDebounced === 'function') window.saveSettingsDebounced();
 }
 
 function persistSnapshot(source) {
-    extensionSettings()[MODULE_KEY] = createPersistedState(source);
+    const snapshot = createPersistedState(source);
+    extensionSettings()[MODULE_KEY] = snapshot;
+    if (legacyMigration) legacyMigration.expected = JSON.parse(JSON.stringify(snapshot));
     persistSettings();
 }
 
@@ -599,8 +669,10 @@ function queuePersistDebounced(source, delay = DEFAULT_PERSIST_DELAY) {
 }
 
 export function enableStatePersistence() {
+    if (detachedSettings) return;
     persistenceEnabled = true;
     bindPersistHooks();
+    watchLegacyMigration();
     if (!pendingPersist && !enabledPersistDirty && !modePersistDirty && !lightPersistDirty) return;
     flushPendingPersistence();
 }
@@ -816,16 +888,40 @@ export function resetAllPluginData(state) {
     Object.assign(target, defaults);
     for (const key of Object.keys(runtimeScopes)) delete runtimeScopes[key];
     usageStats.clear();
-    try { localStorage.removeItem(OLD_STORAGE_KEY); } catch {}
+    clearOldStorage();
     cachedState = target;
+    clearPendingPersistence();
+    window.dispatchEvent?.(new CustomEvent(LOG_EVENT_NAME));
+    return target;
+}
+
+function clearPendingPersistence() {
     pendingState = null;
     pendingPersist = false;
     enabledPersistDirty = false;
     modePersistDirty = false;
     lightPersistDirty = false;
     clearPersistTimer();
-    window.dispatchEvent?.(new CustomEvent(LOG_EVENT_NAME));
-    return target;
+}
+
+function clearOldStorage() {
+    stopLegacyMigration();
+    for (const key of LEGACY_STORAGE_KEYS) removeLocalStorage(key);
+}
+
+export function removePluginData() {
+    if (detachedSettings) return;
+    const settings = extensionSettings();
+    detachedSettings = {};
+    persistenceEnabled = false;
+    clearPendingPersistence();
+    clearOldStorage();
+    delete settings[MODULE_KEY];
+    cachedState ??= getDefaultState();
+    cachedState.enabled = false;
+    clearDiagnostics();
+    for (const key of Object.keys(runtimeScopes)) delete runtimeScopes[key];
+    usageStats.clear();
 }
 
 export function getRuntimeScope(state) {

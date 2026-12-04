@@ -1,5 +1,16 @@
-﻿import { initUI } from './src/ui_manager.js';
-import { installRuntimeHook } from './src/runtime_hook.js';
+﻿import { clearQrAssistantData, initUI } from './src/ui_manager.js';
+import { clearRuntimeHookState, installRuntimeHook } from './src/runtime_hook.js';
+import { removePluginData } from './src/plugin_state_store.js';
+
+let dataCleaned = false;
+
+export function cleanExtensionData() {
+    dataCleaned = true;
+    removePluginData();
+    clearQrAssistantData();
+    clearRuntimeHookState();
+}
+
 const KarmaFlip = (() => {
     const moduleName = 'API随机临幸';
     const extensionFolderPath = new URL('.', import.meta.url).pathname;
@@ -28,9 +39,11 @@ const KarmaFlip = (() => {
     }
 
     async function init() {
+        if (dataCleaned) return;
         console.log(`[KarmaFlip] [${moduleName}] Initializing...`);
 
         const html = await $.get(`${extensionFolderPath}layout-v3.html`);
+        if (dataCleaned) return;
         $('.kf-inline-drawer').remove();
         $('#kf-extension-root').remove();
         document.body.insertAdjacentHTML('beforeend', html);
@@ -40,7 +53,9 @@ const KarmaFlip = (() => {
         guardedNodes.forEach(node => { node.hidden = true; });
         await initUI(setStatus);
         await revealLayoutWhenStyled(root, guardedNodes);
-        runAfterStartup(() => installRuntimeHook(setStatus));
+        runAfterStartup(() => {
+            if (!dataCleaned) installRuntimeHook(setStatus);
+        });
 
         console.log(`[KarmaFlip] [${moduleName}] Loaded.`);
     }
