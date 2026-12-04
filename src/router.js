@@ -174,6 +174,17 @@ function updateMissStreaks(pool, runtime, member) {
     }
 }
 
+export function snapshotPickState(runtime, mode) {
+    const snapshot = { turn: runtime.turn, lastPick: runtime.lastPick };
+    if (mode === 'random') {
+        snapshot.cooldowns = { ...runtime.cooldowns };
+        snapshot.cooldownElapsed = { ...runtime.cooldownElapsed };
+    } else {
+        snapshot.fixedCursor = runtime.fixedCursor;
+    }
+    return snapshot;
+}
+
 export function pickMember(state, pool) {
     const runtime = getRuntimeScope(state);
     runtime.turn += 1;

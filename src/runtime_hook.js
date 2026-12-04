@@ -1,5 +1,5 @@
 import { bindApiOverrideToFloor, clearFloorApiBinding, clearPendingApiOverride, getActivePool, getApiOverrideState, getRuntimeScope, loadState, pushLog, toInt } from './plugin_state_store.js';
-import { disableMemberByFailure, markRequestFailure, markRequestSuccess, pickMember } from './router.js';
+import { disableMemberByFailure, markRequestFailure, markRequestSuccess, pickMember, snapshotPickState } from './router.js';
 import { makeId } from './compat.js';
 import { recordPluginError } from './runtime_diagnostics.js';
 import { beginTauriRequest, clearTauriRequestObservations } from './tauri_request_observer.js';
@@ -31,7 +31,11 @@ const TRACE_FIELD = 'karmaflip_trace_id';
 const FETCH_WRAPPER_MARK = Symbol.for('ST-KarmaFlip.fetch-wrapper');
 const PENDING_TTL = 30000;
 const PRESET_TRANSACTION_TTL = 120000;
+const TT_STREAM_EVIDENCE_MS = 250;
 const TT_SSE_PROBE_LIMIT = 128 * 1024;
+// A negative match rules out the supported error fields. Escaped keys and
+// ambiguous candidates still go through the original JSON validation.
+const JSON_ERROR_CANDIDATE = /"(?:error|quota_error|success|ok|result)"\s*:|"message"\s*:\s*"|\\u/;
 const PERF_WARN_MS = {
     chatSettings: 12,
     mvuScan: 8,
@@ -140,12 +144,6 @@ function matchingRetryMember(candidate, initialMember) {
     );
 }
 
-function replaceObject(target, snapshot) {
-    if (!target || typeof target !== 'object') return;
-    for (const key of Object.keys(target)) delete target[key];
-    Object.assign(target, cloneData(snapshot) || {});
-}
-
 function snapshotProperties(target, keys) {
     const snapshot = new Map();
     if (!target || typeof target !== 'object') return snapshot;
@@ -177,22 +175,15 @@ function findPromptOrder(settings) {
         || [];
 }
 
-function updateScriptStates(scripts, states, scope) {
-    if (!Array.isArray(scripts)) return;
+function applyScriptStates(scripts, states, scope, snapshot) {
+    if (!Array.isArray(scripts) || !Object.keys(states).some(key => key.startsWith(`${scope}:`))) return;
     for (const script of scripts) {
         const key = `${scope}:${String(script?.id || '')}`;
-        if (!Object.prototype.hasOwnProperty.call(states, key)) continue;
-        script.disabled = states[key] !== true;
-    }
-}
-
-function snapshotScriptStates(scripts) {
-    return (Array.isArray(scripts) ? scripts : []).map(script => ({ script, disabled: script?.disabled === true }));
-}
-
-function restoreScriptStates(snapshot) {
-    for (const item of snapshot || []) {
-        if (item?.script) item.script.disabled = item.disabled === true;
+        if (!script || !Object.prototype.hasOwnProperty.call(states, key)) continue;
+        const disabled = states[key] !== true;
+        if (script.disabled === disabled) continue;
+        if (!snapshot.has(script)) snapshot.set(script, snapshotProperties(script, ['disabled']));
+        script.disabled = disabled;
     }
 }
 
@@ -236,10 +227,11 @@ function finishStreamingSource() {
     // unrelated foreground stream. Its own AbortSignal remains authoritative.
     if (lease.processor && !lease.processor.isFinished && !lease.processor.isStopped && !lease.signal?.aborted) return;
     if (lease.processor?.isStopped || lease.signal?.aborted) logCancellation(lease.pending, lease.member);
+    if (lease.processor?.isFinished || lease.processor?.isStopped) lease.observation?.dispose();
     restoreStreamingSource(lease.id);
 }
 
-async function retainStreamingSource(pending, member, signal) {
+async function retainStreamingSource(pending, member, signal, observation) {
     if (!pending.stream) return;
     const { oaiSettings } = await nativePresetModules();
     if (!oaiSettings || signal?.aborted || pending.sequence !== preparationSequence) return;
@@ -257,6 +249,7 @@ async function retainStreamingSource(pending, member, signal) {
         source,
         processor: pending.processor,
         signal,
+        observation,
         onAbort: () => {
             logCancellation(pending, member);
             restoreStreamingSource(pending.id);
@@ -282,15 +275,8 @@ function restorePresetTransaction(expectedToken = null) {
     try {
         restoreProperties(transaction.oaiSettings, transaction.settingsSnapshot);
         if (transaction.select) transaction.select.value = transaction.selectedValue;
-        restoreScriptStates(transaction.globalSnapshot);
-        restoreScriptStates(transaction.scopedSnapshot);
-        const ext = transaction.extensionSettings;
-        if (ext) {
-            if (transaction.hadCharacterAllowed) ext.character_allowed_regex = transaction.characterAllowedSnapshot;
-            else delete ext.character_allowed_regex;
-            if (transaction.hadPresetAllowed) ext.preset_allowed_regex = transaction.presetAllowedSnapshot;
-            else delete ext.preset_allowed_regex;
-        }
+        for (const [script, snapshot] of transaction.scriptSnapshots || []) restoreProperties(script, snapshot);
+        if (transaction.regexSettingsSnapshot) restoreProperties(transaction.extensionSettings, transaction.regexSettingsSnapshot);
     } catch (error) {
         recordPluginError('restore', error);
         console.error('[KarmaFlip] 还原酒馆预设内存状态失败:', error);
@@ -300,7 +286,7 @@ function restorePresetTransaction(expectedToken = null) {
 
 function restorePreparedRuntime(prepared) {
     if (!prepared?.runtimeScope || !prepared.runtimeSnapshot) return;
-    replaceObject(prepared.runtimeScope, prepared.runtimeSnapshot);
+    Object.assign(prepared.runtimeScope, prepared.runtimeSnapshot);
 }
 
 function newestPreparedSelection() {
@@ -339,16 +325,12 @@ function cleanupPreparedSelections() {
     }
 }
 
-function applyMemberConnectionSettings(oaiSettings, member) {
+function memberConnectionSettings(member) {
     const source = providerSource(member?.provider);
-    oaiSettings.chat_completion_source = source;
+    const modelField = source === 'makersuite' ? 'google_model' : (source === 'claude' ? 'claude_model' : 'openai_model');
     // The final URL/Key are patched into generateData at SETTINGS_READY. Keeping
     // them out of oai_settings avoids SillyTavern's reverse-proxy confirmation.
-    oaiSettings.reverse_proxy = '';
-    oaiSettings.proxy_password = '';
-    if (source === 'makersuite') oaiSettings.google_model = String(member?.model || '');
-    else if (source === 'claude') oaiSettings.claude_model = String(member?.model || '');
-    else oaiSettings.openai_model = String(member?.model || '');
+    return { chat_completion_source: source, reverse_proxy: '', proxy_password: '', [modelField]: String(member?.model || '') };
 }
 
 async function beginPresetTransaction(member, token) {
@@ -365,30 +347,15 @@ async function beginPresetTransaction(member, token) {
         if (superseded) superseded.presetResult = { active: false, presetApplied: false, reason: 'superseded' };
         retryDebug('preset-transaction-superseded', { previousToken: activeOwner, nextToken: token });
     }
-    const currentName = String(manager?.getSelectedPresetName?.() || '').trim();
-    const preset = !binding
-        ? null
-        : (binding.presetName === currentName
+    const preset = binding && manager
+        ? (binding.presetName === String(manager.getSelectedPresetName?.() || '').trim()
             ? oaiSettings
-            : manager?.getCompletionPresetByName?.(binding.presetName));
-    const presetAvailable = !binding || (!!manager && !!preset);
-
-    const ctx = context();
-    const extensionSettings = ctx.extensionSettings || window.extension_settings || {};
-    const globalScripts = Array.isArray(extensionSettings.regex) ? extensionSettings.regex : [];
-    const scopedScripts = Array.isArray(ctx.characters?.[ctx.characterId]?.data?.extensions?.regex_scripts)
-        ? ctx.characters[ctx.characterId].data.extensions.regex_scripts
-        : [];
-    const select = document.getElementById('settings_preset_openai');
-    const changedSettingKeys = new Set([
-        'chat_completion_source',
-        'reverse_proxy',
-        'proxy_password',
-        'openai_model',
-        'google_model',
-        'claude_model',
-    ]);
-    if (binding && presetAvailable) {
+            : manager.getCompletionPresetByName?.(binding.presetName))
+        : null;
+    const select = preset ? document.getElementById('settings_preset_openai') : null;
+    const connectionSettings = memberConnectionSettings(member);
+    const changedSettingKeys = new Set(Object.keys(connectionSettings));
+    if (preset) {
         for (const mapping of Object.values(settingsToUpdate || {})) {
             const settingsKey = mapping?.[1];
             if (settingsKey) changedSettingKeys.add(settingsKey);
@@ -401,19 +368,12 @@ async function beginPresetTransaction(member, token) {
         settingsSnapshot: snapshotProperties(oaiSettings, changedSettingKeys),
         select,
         selectedValue: select?.value,
-        extensionSettings,
-        hadCharacterAllowed: Object.prototype.hasOwnProperty.call(extensionSettings, 'character_allowed_regex'),
-        hadPresetAllowed: Object.prototype.hasOwnProperty.call(extensionSettings, 'preset_allowed_regex'),
-        characterAllowedSnapshot: extensionSettings.character_allowed_regex,
-        presetAllowedSnapshot: extensionSettings.preset_allowed_regex,
-        globalSnapshot: snapshotScriptStates(globalScripts),
-        scopedSnapshot: snapshotScriptStates(scopedScripts),
         timeoutId: null,
     };
     activePresetTransaction = transaction;
 
     try {
-        if (binding && presetAvailable) {
+        if (preset) {
             for (const [presetKey, mapping] of Object.entries(settingsToUpdate || {})) {
                 const settingsKey = mapping?.[1];
                 if (!settingsKey) continue;
@@ -437,36 +397,12 @@ async function beginPresetTransaction(member, token) {
                 }
             }
 
-            updateScriptStates(globalScripts, binding.regexStates, 'global');
-            updateScriptStates(scopedScripts, binding.regexStates, 'scoped');
-            const presetScripts = oaiSettings?.extensions?.regex_scripts;
-            updateScriptStates(presetScripts, binding.regexStates, 'preset');
-
-            const avatar = ctx.characters?.[ctx.characterId]?.avatar;
-            const needsScoped = Object.entries(binding.regexStates).some(([key, enabled]) => key.startsWith('scoped:') && enabled);
-            if (needsScoped && avatar) {
-                extensionSettings.character_allowed_regex = Array.isArray(extensionSettings.character_allowed_regex)
-                    ? [...extensionSettings.character_allowed_regex]
-                    : [];
-                if (!extensionSettings.character_allowed_regex.includes(avatar)) extensionSettings.character_allowed_regex.push(avatar);
-            }
-            const needsPreset = Object.entries(binding.regexStates).some(([key, enabled]) => key.startsWith('preset:') && enabled);
-            if (needsPreset) {
-                const currentAllowed = extensionSettings.preset_allowed_regex;
-                extensionSettings.preset_allowed_regex = currentAllowed && typeof currentAllowed === 'object'
-                    ? { ...currentAllowed }
-                    : {};
-                extensionSettings.preset_allowed_regex.openai = Array.isArray(currentAllowed?.openai)
-                    ? [...currentAllowed.openai]
-                    : [];
-                if (!extensionSettings.preset_allowed_regex.openai.includes(binding.presetName)) {
-                    extensionSettings.preset_allowed_regex.openai.push(binding.presetName);
-                }
-            }
+            applyPresetRegexBinding(transaction, binding);
         }
 
-        applyMemberConnectionSettings(oaiSettings, member);
-        if (binding && !presetAvailable) {
+        Object.assign(oaiSettings, connectionSettings);
+        const presetAvailable = !binding || !!preset;
+        if (!presetAvailable) {
             console.warn(`[KarmaFlip] 绑定预设不存在，已保留当前预设并仅应用 API 类型与模型：${binding.presetName}`);
             showRuntimeToast(`绑定的酒馆预设“${binding.presetName}”产生变动，本次请求使用酒馆当前预设`, 'warning', 4200);
         }
@@ -480,6 +416,36 @@ async function beginPresetTransaction(member, token) {
         recordPluginError('preset', error);
         restorePresetTransaction(token);
         throw error;
+    }
+}
+
+function applyPresetRegexBinding(transaction, { presetName, regexStates }) {
+    const states = Object.entries(regexStates);
+    if (!states.length) return;
+    const ctx = context();
+    const extensionSettings = ctx.extensionSettings || window.extension_settings || {};
+    const character = ctx.characters?.[ctx.characterId];
+    const needsScoped = character?.avatar && states.some(([key, enabled]) => key.startsWith('scoped:') && enabled);
+    const needsPreset = states.some(([key, enabled]) => key.startsWith('preset:') && enabled);
+    transaction.extensionSettings = extensionSettings;
+    transaction.regexSettingsSnapshot = snapshotProperties(extensionSettings, [
+        needsScoped && 'character_allowed_regex',
+        needsPreset && 'preset_allowed_regex',
+    ]);
+    transaction.scriptSnapshots = new Map();
+    applyScriptStates(extensionSettings.regex, regexStates, 'global', transaction.scriptSnapshots);
+    applyScriptStates(character?.data?.extensions?.regex_scripts, regexStates, 'scoped', transaction.scriptSnapshots);
+    applyScriptStates(transaction.oaiSettings.extensions?.regex_scripts, regexStates, 'preset', transaction.scriptSnapshots);
+
+    if (needsScoped) {
+        const current = extensionSettings.character_allowed_regex;
+        const allowed = Array.isArray(current) ? current : [];
+        if (!allowed.includes(character.avatar)) extensionSettings.character_allowed_regex = [...allowed, character.avatar];
+    }
+    if (needsPreset) {
+        const current = extensionSettings.preset_allowed_regex;
+        const allowed = Array.isArray(current?.openai) ? current.openai : [];
+        if (!allowed.includes(presetName)) extensionSettings.preset_allowed_regex = { ...current, openai: [...allowed, presetName] };
     }
 }
 
@@ -762,6 +728,10 @@ async function responseText(response) {
     }
 }
 
+function cancelResponseBody(body) {
+    if (body) void body.cancel().catch(() => {});
+}
+
 function isTauriTavernHost() {
     return !!globalThis.__TAURITAVERN__;
 }
@@ -772,6 +742,23 @@ function responseWithBody(response, body) {
         statusText: response.statusText,
         headers: response.headers,
     });
+}
+
+async function waitForTauriEvidence(evidence, signal) {
+    let timer;
+    let onAbort;
+    const deadline = new Promise(resolve => {
+        timer = setTimeout(resolve, TT_STREAM_EVIDENCE_MS);
+        onAbort = () => resolve();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+    });
+    try {
+        return await Promise.race([evidence, deadline]);
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+    }
 }
 
 function firstSseData(buffer) {
@@ -806,38 +793,37 @@ function tauriErrorText(payload) {
     return text || 'TauriTavern 上游请求失败';
 }
 
-async function probeTauriTavernSse(response) {
+async function probeTauriTavernSse(response, signal) {
     if (!isTauriTavernHost() || !response?.body?.tee) {
         return { failed: false, detail: '', reason: 'sse-pass', response };
     }
     const [probeBody, consumerBody] = response.body.tee();
     const forwardedResponse = responseWithBody(response, consumerBody);
     const reader = probeBody.getReader();
-    const decoder = new TextDecoder();
-    let text = '';
-    try {
+    const inspectFirstFrame = async () => {
+        const decoder = new TextDecoder();
+        let text = '';
         while (text.length <= TT_SSE_PROBE_LIMIT) {
             const { done, value } = await reader.read();
-            if (done) {
-                text += decoder.decode();
-                break;
-            }
+            if (done) return '';
             text += decoder.decode(value, { stream: true });
             const first = firstSseData(text);
-            if (!first.complete) continue;
-            if (first.data === '[DONE]') break;
-            const detail = tauriErrorText(parseJson(first.data));
-            if (detail) {
-                void reader.cancel().catch(() => {});
-                return { failed: true, detail, reason: 'tauritavern-sse-error', response: forwardedResponse };
-            }
-            break;
+            if (first.complete) return tauriErrorText(parseJson(first.data));
         }
+        return '';
+    };
+    let detail;
+    try {
+        detail = await waitForTauriEvidence(inspectFirstFrame(), signal);
     } catch {
         // The consumer branch receives the original stream error unchanged.
+    } finally {
+        void reader.cancel().catch(() => {});
+        if (signal?.aborted) cancelResponseBody(consumerBody);
     }
-    void reader.cancel().catch(() => {});
-    return { failed: false, detail: '', reason: 'sse-pass', response: forwardedResponse };
+    return detail
+        ? { failed: true, detail, reason: 'tauritavern-sse-error', response: forwardedResponse }
+        : { failed: false, detail: '', reason: 'sse-pass', response: forwardedResponse };
 }
 
 function parseJson(text) {
@@ -871,7 +857,7 @@ function businessErrorMessage(payload) {
     return '';
 }
 
-async function responseBusinessFailure(response) {
+async function responseBusinessFailure(response, signal, completion) {
     const startedAt = nowMs();
     const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
     if (!response.ok) {
@@ -880,16 +866,19 @@ async function responseBusinessFailure(response) {
         return result;
     }
     if (contentType.includes('text/event-stream')) {
-        const result = await probeTauriTavernSse(response);
+        const result = await probeTauriTavernSse(response, signal);
         warnSlowPath('response-check', startedAt, PERF_WARN_MS.responseCheck);
         return result;
     }
     if (!contentType.includes('application/json')) return { failed: false, detail: '', reason: 'non-json' };
-    const text = await responseText(response);
-    const payload = parseJson(text);
-    const message = businessErrorMessage(payload) || (isTauriTavernHost() ? tauriErrorText(payload) : '');
+    const isTauri = isTauriTavernHost();
+    const hasCompletion = completion && typeof completion === 'object';
+    const text = hasCompletion ? '' : await responseText(response);
+    const needsParsing = JSON_ERROR_CANDIDATE.test(text) || (isTauri && text.includes('tauritavern-error-'));
+    const payload = hasCompletion ? completion : (needsParsing ? parseJson(text) : null);
+    const message = businessErrorMessage(payload) || (isTauri ? tauriErrorText(payload) : '');
     const result = message
-        ? { failed: true, detail: text || message, reason: 'business-json' }
+        ? { failed: true, detail: text || await responseText(response) || message, reason: 'business-json' }
         : { failed: false, detail: '', reason: 'json-ok' };
     warnSlowPath('response-check', startedAt, PERF_WARN_MS.responseCheck);
     return result;
@@ -1031,16 +1020,16 @@ async function fetchWithMember(input, init, pending, picked, member, retryIndex,
         }
         response = await originalFetch(input, requestInit);
         if (response.ok && observation?.bound) {
-            // Wait for the host's first structured event, without reading or
-            // duplicating its response stream. Later outcomes stay observable.
-            await observation.firstEvent;
+            // Keep early retries within the response handoff window. TT still
+            // owns the stream, and later structured outcomes remain observable.
+            if (pending.stream) await waitForTauriEvidence(observation.firstEvent, requestInit.signal);
             if (observation.status === 'cancelled') throw new DOMException('用户已取消请求', 'AbortError');
             businessFailure = observation.status === 'failure'
                 ? { failed: true, detail: observation.detail, reason: 'tauritavern-structured-error' }
-                : (pending.stream ? { failed: false, reason: 'tauritavern-structured-stream' } : await responseBusinessFailure(response));
+                : (pending.stream ? { failed: false, reason: 'tauritavern-structured-stream' } : await responseBusinessFailure(response, requestInit.signal, observation.completion));
         } else {
             observation?.dispose();
-            businessFailure = await responseBusinessFailure(response);
+            businessFailure = await responseBusinessFailure(response, requestInit.signal);
         }
     } catch (error) {
         observation?.dispose();
@@ -1076,7 +1065,7 @@ async function fetchWithMember(input, init, pending, picked, member, retryIndex,
     };
     if (!businessFailure.failed) {
         try {
-            await retainStreamingSource(pending, member, requestInit?.signal);
+            await retainStreamingSource(pending, member, requestInit?.signal, observation?.bound ? observation : null);
             checkRequestSignal(init?.signal);
         } catch (error) {
             observation?.dispose();
@@ -1196,6 +1185,8 @@ async function runForcedRetryPlan(input, init, pending) {
 
     for (let retryAttempt = 0; retryAttempt <= maxFailures; retryAttempt += 1) {
         if (retryAttempt > 0) await wait(delayMs, init?.signal);
+        cancelResponseBody(lastResponse?.body);
+        lastResponse = null;
         try {
             const retry = retryAttempt > 0 ? { kind: 'auto', number: retryAttempt, limit: maxFailures } : null;
             const result = await fetchWithMember(input, init, pending, pending.picked, member, retryAttempt, retry);
@@ -1207,7 +1198,6 @@ async function runForcedRetryPlan(input, init, pending) {
             const count = markRequestFailure(state, member);
             const attempted = pending.activeMember;
             lastError = error;
-            lastResponse = null;
             retryDebug('forced-network-error', {
                 traceId: pending.id,
                 retryAttempt,
@@ -1280,6 +1270,8 @@ async function runRetryPlan(input, init, pending, onStatus) {
 
         for (let retryAttempt = 0; retryAttempt <= maxFailures; retryAttempt += 1) {
             if (retryAttempt > 0) await wait(delayMs, init?.signal);
+            cancelResponseBody(lastResponse?.body);
+            lastResponse = null;
             try {
                 const retry = retryAttempt > 0 ? { kind: 'auto', number: retryAttempt, limit: maxFailures } : null;
                 const result = await fetchWithMember(input, init, pending, currentPicked, currentMember, retryAttempt, retry);
@@ -1291,7 +1283,6 @@ async function runRetryPlan(input, init, pending, onStatus) {
                 const count = markRequestFailure(state, currentMember);
                 const attempted = pending.activeMember;
                 lastError = error;
-                lastResponse = null;
                 retryDebug('network-error', {
                     traceId: pending.id,
                     retryAttempt,
@@ -1339,6 +1330,8 @@ async function runRetryPlan(input, init, pending, onStatus) {
         }
         if (decision === 'confirm') {
             await wait(delayMs, init?.signal);
+            cancelResponseBody(lastResponse?.body);
+            lastResponse = null;
             try {
                 const retry = { kind: 'manual', number: ++manualRetries };
                 const result = await fetchWithMember(input, init, pending, currentPicked, currentMember, maxFailures + 1, retry);
@@ -1348,7 +1341,6 @@ async function runRetryPlan(input, init, pending, onStatus) {
             } catch (error) {
                 if (isUserAbortError(error, init)) throw error;
                 lastError = error;
-                lastResponse = null;
                 const attempted = pending.activeMember;
                 queueLog(state, { event: 'request-error', trigger: pending.type, mode: currentPicked.detail.mode, apiName: attempted.name, apiUrl: attempted.apiUrl, model: attempted.model, messageId: pending.messageId, retry: pending.activeRetry, success: false, error: String(error?.message || error) });
             }
@@ -1459,10 +1451,10 @@ async function prepareGenerationSelection(type, options, dryRun) {
     if (!override && (!Array.isArray(pool?.entries) || !validRuntimeEntries(pool).length)) return;
 
     const runtimeScope = getRuntimeScope(state);
-    const runtimeSnapshot = cloneData(runtimeScope);
+    const runtimeSnapshot = override ? null : snapshotPickState(runtimeScope, pool.mode);
     const picked = override?.picked || pickMember(state, pool);
     if (!picked?.member) {
-        replaceObject(runtimeScope, runtimeSnapshot);
+        if (runtimeSnapshot) Object.assign(runtimeScope, runtimeSnapshot);
         return;
     }
     const token = ++preparationSequence;

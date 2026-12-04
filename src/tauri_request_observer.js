@@ -26,8 +26,10 @@ function isCancellation(error, signal) {
 }
 
 function notify(observation) {
+    const listener = observation.listener;
+    observation.listener = null;
     try {
-        observation.listener?.(observation);
+        listener?.(observation);
     } catch (error) {
         // An observer must never change the host command's result or rejection.
         console.error('[KarmaFlip] TT outcome observer failed:', error);
@@ -80,8 +82,11 @@ function installObserver() {
             throw error;
         }
         if (!observation) return result;
-        if (command === 'generate_chat_completion') observation.finish('success');
-        else if (isStreamRead) {
+        if (command === 'generate_chat_completion') {
+            // TT serializes this same completion into its JSON response.
+            observation.completion = result;
+            observation.finish('success');
+        } else if (isStreamRead) {
             observation.readFailures = 0;
             const events = Array.isArray(result?.events) ? result.events : [];
             for (const event of events) {
@@ -124,7 +129,7 @@ export function beginTauriRequest(init) {
     let resolveReady;
     const observation = {
         id, bound: false, streamId: null, status: 'pending', detail: '',
-        signal: init.signal, lastSeq: 0, readFailures: 0, listener: null,
+        signal: init.signal, lastSeq: 0, readFailures: 0, listener: null, completion: null,
         firstEvent: new Promise(resolve => { resolveReady = resolve; }),
         ready() { resolveReady(); },
         finish(status, detail = '') {
@@ -142,6 +147,7 @@ export function beginTauriRequest(init) {
         },
         dispose() {
             this.listener = null;
+            this.completion = null;
             if (this.status === 'pending') this.status = 'disposed';
             this.release();
             this.ready();

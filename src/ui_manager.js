@@ -10,11 +10,15 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.39';
-const UPDATE_NOTICE_TEXT = `2026年12月3日更新内容：
-1.兼容 TT 2.5 的生成流接口，修复请求查看器有回复但聊天正文一直不出字的问题。
+const UPDATE_NOTICE_VERSION = '1.2.40';
+const UPDATE_NOTICE_TEXT = `2026年12月4日更新内容：
+1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
+2.减少发包前的路由状态快照和正则处理，以及成功 JSON 响应的重复解析。
 `;
-const UPDATE_NOTICE_HISTORY_TEXT = `2026年11月22日更新内容：
+const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月3日更新内容：
+1.兼容 TT 2.5 的生成流接口，修复请求查看器有回复但聊天正文一直不出字的问题。
+
+2026年11月22日更新内容：
 1.修复 TT 快捷按钮错误识别自身为宿主容器，导致重复出现 HierarchyRequestError 的问题；
 2.“重试”标签改用与“抽选”相同的主题色。
 
