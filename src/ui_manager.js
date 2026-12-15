@@ -11,65 +11,54 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.49';
+const UPDATE_NOTICE_VERSION = '1.2.51';
+const NOTICE_HISTORY_LIMIT = 5;
 const UPDATE_NOTICE_TEXT = `2026年12月15日更新内容：
-1.修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成，以及使用 OpenAI 兼容、Gemini、Claude 接口非流式生成时，因解析来源不匹配导致原生思维链不显示的问题。
-2.“选择 API 名称”列表新增搜索栏，支持按名称搜索并显示匹配数量。
-3.在“设置 → 提醒”中新增“楼层 API 溯源”。开启后，点击酒馆楼层编号可查看本插件请求的模型名称。
-4.楼层溯源气泡新增指向编号的尾巴，可根据屏幕空间上下翻转，改善不同主题下的点击和定位。
-5.楼层溯源气泡和尾巴跟随插件主题，使用辅色填充、主色描边，文字随底色自动切换深浅。
+【修复】修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成，以及使用 OpenAI 兼容、Gemini、Claude 接口非流式生成时，因解析来源不匹配导致原生思维链不显示的问题。
+【新增】“选择 API 名称”列表新增搜索栏，支持按名称搜索并显示匹配数量。
+【新增】在“设置 → 提醒”中新增“楼层 API 溯源”。开启后，点击酒馆楼层编号可查看本插件请求的模型名称。
+【优化】楼层溯源气泡新增指向编号的尾巴，可根据屏幕空间上下翻转，改善不同主题下的点击和定位。
+【美化】楼层溯源气泡和尾巴跟随插件主题，使用辅色填充、主色描边，文字随底色自动切换深浅。
+【美化】过往更新按日期展示最近 5 期，更早的功能变动合并到“早期重要更新”。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月4日更新内容：
-1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
-2.减少发包前的路由状态快照和正则处理，以及成功 JSON 响应的重复解析。
-3.修复旧配置迁移，确认新设置已保存后才清理旧副本，并移除已迁移的快捷方式总开关字段。
-4.支持从酒馆扩展管理器选择清理插件数据，普通卸载保留配置。
-5.缩小悬浮图标素材，减少首次加载和打开皮肤选择器时的下载与解码开销。
-6.点击酒馆的“暂停请求”时立即关闭本轮失败弹窗并结束请求等待。
+【优化】TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
+【优化】减少发包前的路由状态快照和正则处理，以及成功 JSON 响应的重复解析。
+【修复】修复旧配置迁移，确认新设置已保存后才清理旧副本，并移除已迁移的快捷方式总开关字段。
+【新增】支持从酒馆扩展管理器选择清理插件数据，普通卸载保留配置。
+【优化】缩小悬浮图标素材，减少首次加载和打开皮肤选择器时的下载与解码开销。
+【修复】点击酒馆的“暂停请求”时立即关闭本轮失败弹窗并结束请求等待。
 
 2026年12月3日更新内容：
-1.兼容 TT 2.5 的生成流接口，修复请求查看器有回复但聊天正文一直不出字的问题。
+【修复】兼容 TT 2.5 的生成流接口，修复请求查看器有回复但聊天正文一直不出字的问题。
 
 2026年11月22日更新内容：
-1.修复 TT 快捷按钮错误识别自身为宿主容器，导致重复出现 HierarchyRequestError 的问题；
-2.“重试”标签改用与“抽选”相同的主题色。
+【修复】修复 TT 快捷按钮错误识别自身为宿主容器，导致重复出现 HierarchyRequestError 的问题；
+【美化】“重试”标签改用与“抽选”相同的主题色。
 
 2026年11月15日更新内容：
-1.统一顺序检测和实际抽选的候选判断，减少界面更新的重复计算，并隔离插件主题变量和弹窗事件；
-2.修复请求发出后编辑 API 条目，导致取消、成功或失败日志记录到错误模型的问题。
-3.首次请求不计入自动重试上限，自动和手动重试及对应报错分别记录，并显示重试进度。
+【优化】统一顺序检测和实际抽选的候选判断，减少界面更新的重复计算，并隔离插件主题变量和弹窗事件；
+【修复】修复请求发出后编辑 API 条目，导致取消、成功或失败日志记录到错误模型的问题。
+【优化】首次请求不计入自动重试上限，自动和手动重试及对应报错分别记录，并显示重试进度。
 
 2026年11月13日更新内容：
-1.TT 报错改为按请求和流会话捕获结构化失败，不再通过正文关键词判断。
-2.修复 TT 非流式及流式中途报错被误记为成功的问题，流式正常结束后才记录成功。
-3.TT 流式响应交回宿主前的失败沿用重试；交回后的中途失败记录日志，不自动重发或拼接回复。
-4.顺序检测新增保底剩余回合及已达保底提示，并计入保底优先后的当前概率。
-5.日志统计保留“共 x 次”，模型明细显示失败与成功次数，时间精确到秒。
-6.主动暂停请求新增黄色取消日志；重试新增进度日志。
-7.API 条目绑定预设后显示按钮底色。
-8.插件关闭时，QR 插件驱动图标与底部“API未开启”显示低饱和暗红色，底部文字加粗。
-9.删除组合、移除条目、删除 API 预设和清空日志均需确认；清除全部数据保留原确认弹窗。
+【优化】TT 报错改为按请求和流会话捕获结构化失败，不再通过正文关键词判断。
+【修复】修复 TT 非流式及流式中途报错被误记为成功的问题，流式正常结束后才记录成功。
+【优化】TT 流式响应交回宿主前的失败沿用重试；交回后的中途失败记录日志，不自动重发或拼接回复。
+【新增】顺序检测新增保底剩余回合及已达保底提示，并计入保底优先后的当前概率。
+【优化】日志统计保留“共 x 次”，模型明细显示失败与成功次数，时间精确到秒。
+【新增】主动暂停请求新增黄色取消日志；重试新增进度日志。
+【美化】API 条目绑定预设后显示按钮底色。
+【美化】插件关闭时，QR 插件驱动图标与底部“API未开启”显示低饱和暗红色，底部文字加粗。
+【重要】删除组合、移除条目、删除 API 预设和清空日志均需确认；清除全部数据保留原确认弹窗。
 
-2026年10月15日更新内容：
-1.美化设置新增尺寸以及字样修改；
-2.修复TauriTavern端自动切换API时概率失效的问题
-
-2026年10月14日更新内容：
-1.兼容类酒馆TavernNext和TauriTavern
-2.修复手机端原生酒馆更新插件后无法完成加载的问题
-3.API 条目的模型选择弹窗新增关键词搜索
-4.更新公告新增“过往更新”折叠查看
-5.API 报错内容框新增“复制”按钮，现在可以复制报错发给AI帮你检查了。
-6.恢复 API 条目任意位置长按拖动排序，并优化拖动流畅度
-
-2026年10月8日更新内容：
-1. 重做了插件美化，具体操作可以看帖子说明；
-2. 界面尺寸额外适配全屏美化；
-3. 尝试修复QR按钮不跟随主题颜色的问题；
-4. 把丑的悬浮图标下了，换了个新的漂亮的；
-5. 尝试修复点击插头重新连接时，插件概率不接管的BUG
-
-
+`;
+const UPDATE_NOTICE_ARCHIVE_TEXT = `早期重要更新
+【新增】支持 TavernNext 和 TauriTavern。
+【新增】美化设置支持调整界面和文字大小，并适配全屏布局。
+【新增】选择模型时可按关键词搜索，API 报错详情支持一键复制。
+【优化】长按 API 条目的任意位置即可拖动排序。
+【新增】更新公告支持折叠查看过往更新。
 `;
 
 const LEGACY_CHAT_SHORTCUT_WRAPPER_ID = 'kf-chat-toggle-wrapper';
@@ -1087,17 +1076,38 @@ function shouldShowUpdateNotice(state) {
     return String(state?.ui?.updateNoticeSeenVersion || '') !== UPDATE_NOTICE_VERSION;
 }
 
+function noticeBlock(block, current = false) {
+    const [heading, ...lines] = block.trim().split(/\r?\n/);
+    const date = esc(heading.replace(/更新内容[：:]?$/, ''));
+    const items = lines.filter(line => line.trim()).map(line => {
+        const [, tag, copy] = line.match(/^【(新增|优化|修复|美化|重要)】\s*(.*)$/) || ['', '更新', line];
+        return `<div class="kf-notice-row"><span class="kf-notice-tag" data-tag="${tag}">${tag}</span><span>${esc(copy)}</span></div>`;
+    }).join('');
+    if (current) return `<div class="kf-notice-date">${date}<span>v${esc(UPDATE_NOTICE_VERSION)}</span></div>${items}`;
+    return `<details class="kf-notice-day"><summary>${date}</summary>${items}</details>`;
+}
+
 function populateUpdateNotice() {
-    $('#kf-update-notice-current').text(UPDATE_NOTICE_TEXT);
-    $('#kf-update-notice-history').text(UPDATE_NOTICE_HISTORY_TEXT).prop('hidden', true);
+    document.getElementById('kf-update-notice-current').innerHTML = noticeBlock(UPDATE_NOTICE_TEXT, true);
+    const history = document.getElementById('kf-update-notice-history');
+    history.replaceChildren();
+    history.hidden = true;
+    document.getElementById('kf-update-notice-body').scrollTop = 0;
     $('#kf-update-notice-history-toggle').attr('aria-expanded', 'false').removeClass('kf-expanded');
 }
 
 function toggleUpdateNoticeHistory() {
-    const history = $('#kf-update-notice-history');
-    const expanded = history.prop('hidden');
-    history.prop('hidden', !expanded);
+    const history = document.getElementById('kf-update-notice-history');
+    const expanded = history.hidden;
+    if (expanded && !history.childElementCount) {
+        const blocks = UPDATE_NOTICE_HISTORY_TEXT.trim().split(/\r?\n\s*\n/).filter(Boolean).slice(0, NOTICE_HISTORY_LIMIT);
+        if (UPDATE_NOTICE_ARCHIVE_TEXT.trim()) blocks.push(UPDATE_NOTICE_ARCHIVE_TEXT);
+        history.innerHTML = blocks.map(block => noticeBlock(block)).join('');
+    }
+    history.hidden = !expanded;
     $('#kf-update-notice-history-toggle').attr('aria-expanded', String(expanded)).toggleClass('kf-expanded', expanded);
+    const body = document.getElementById('kf-update-notice-body');
+    body.scrollTop = expanded ? history.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop : 0;
 }
 
 function showUpdateNotice() {
