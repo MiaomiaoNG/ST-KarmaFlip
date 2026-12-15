@@ -69,6 +69,12 @@ function providerSource(provider) {
     return 'openai';
 }
 
+function providerParsingSource(provider, batch = false) {
+    const source = providerSource(provider);
+    // TT snapshots its parser before fetch. TN batch uses its own stream format.
+    return source === 'openai' && !batch && !isTauriTavernHost() ? 'custom' : source;
+}
+
 function nowMs() {
     if (typeof performance?.now === 'function') return performance.now();
     return Date.now();
@@ -201,6 +207,29 @@ async function nativePresetModules() {
     return nativePresetModulesPromise;
 }
 
+// Native saveSettings serializes oai_settings directly, even during streaming.
+// Expose the parser to live reads only. Any explicit write (even the same
+// value) gives the setting back to the host without losing abort tracking.
+function lendNativeSource(lease) {
+    const { settings, source } = lease;
+    const key = 'chat_completion_source';
+    const original = Object.getOwnPropertyDescriptor(settings, key);
+    if (!original?.configurable || !original.writable || !Object.isExtensible(settings) || 'toJSON' in settings) return;
+    const read = () => source;
+    const serialize = () => ({ ...settings, [key]: original.value });
+    function release(value) {
+        if (settings.toJSON === serialize) delete settings.toJSON;
+        if (Object.getOwnPropertyDescriptor(settings, key)?.get === read) {
+            Object.defineProperty(settings, key, { ...original, value });
+        }
+    }
+    lease.release = () => release(original.value);
+    Object.defineProperties(settings, {
+        [key]: { configurable: true, enumerable: original.enumerable, get: read, set: release },
+        toJSON: { configurable: true, writable: true, value: serialize },
+    });
+}
+
 // The native stream parser reads oai_settings on every chunk, after READY.
 // Keep only its source alive; presets, regexes, URL and Key still restore at READY.
 function restoreStreamingSource(expectedId = null) {
@@ -209,14 +238,15 @@ function restoreStreamingSource(expectedId = null) {
     activeStreamingSource = null;
     lease.signal?.removeEventListener('abort', lease.onAbort);
     // Do not overwrite a connection change made while the stream was running.
-    if (lease.settings.chat_completion_source === lease.source) {
-        try {
+    try {
+        if (lease.native) lease.release?.();
+        else if (lease.settings.chat_completion_source === lease.source && lease.source !== lease.previousSource) {
             lease.settings.chat_completion_source = lease.previousSource;
             if (lease.settings.chat_completion_source !== lease.previousSource) recordPluginError('restore-mismatch');
-        } catch (error) {
-            recordPluginError('restore', error);
-            throw error;
         }
+    } catch (error) {
+        recordPluginError('restore', error);
+        throw error;
     }
 }
 
@@ -235,13 +265,15 @@ async function retainStreamingSource(pending, member, signal, observation) {
     if (!pending.stream) return;
     const { oaiSettings } = await nativePresetModules();
     if (!oaiSettings || signal?.aborted || pending.sequence !== preparationSequence) return;
+    const native = !pending.batch && !isTauriTavernHost();
     const processor = context().streamingProcessor;
-    if (pending.processor && processor !== pending.processor) return;
+    if ((pending.processor || native) && processor !== pending.processor) return;
     if (pending.processor?.isFinished || pending.processor?.isStopped) return;
     restoreStreamingSource();
-    const source = providerSource(member.provider);
+    const source = providerParsingSource(member.provider, pending.batch);
     const lease = {
         id: pending.id,
+        native,
         pending,
         member,
         settings: oaiSettings,
@@ -257,9 +289,14 @@ async function retainStreamingSource(pending, member, signal, observation) {
     };
     activeStreamingSource = lease;
     try {
-        oaiSettings.chat_completion_source = source;
-        if (oaiSettings.chat_completion_source !== source) recordPluginError('stream-mismatch');
+        const changedDuringFetch = native && pending.connectionSource !== undefined && pending.connectionSource !== lease.previousSource;
+        if (!changedDuringFetch && source !== lease.previousSource) {
+            if (native) lendNativeSource(lease);
+            else oaiSettings.chat_completion_source = source;
+            if (oaiSettings.chat_completion_source !== source) recordPluginError('stream-mismatch');
+        }
     } catch (error) {
+        restoreStreamingSource(pending.id);
         recordPluginError('stream', error);
         throw error;
     }
@@ -1130,7 +1167,7 @@ async function handleTavernNextBatchRequest(input, init, onStatus) {
     const state = prepared.state;
     const batchPending = {
         id: `batch-${prepared.token}`, state, member, picked, type: `${type}-batch`, messageId,
-        stream: true, sequence: prepared.token, processor: context().streamingProcessor || null,
+        stream: true, batch: true, sequence: prepared.token, processor: context().streamingProcessor || null,
     };
     const onAbort = () => logCancellation(batchPending);
     init?.signal?.addEventListener('abort', onAbort, { once: true });
@@ -1411,6 +1448,9 @@ function bindRetryFetch(onStatus) {
         }
         retryDebug('trace-matched', { traceId: traced.traceId, type: pending.type });
         const signal = traced.init?.signal;
+        if (pending.stream && !isTauriTavernHost()) {
+            pending.connectionSource = context().chatCompletionSettings?.chat_completion_source;
+        }
         const onAbort = () => {
             logCancellation(pending);
         };
@@ -1421,6 +1461,7 @@ function bindRetryFetch(onStatus) {
             checkRequestSignal(signal);
             return response;
         } catch (error) {
+            restoreStreamingSource(pending.id);
             if (isUserAbortError(error, traced.init)) logCancellation(pending);
             throw error;
         } finally {
