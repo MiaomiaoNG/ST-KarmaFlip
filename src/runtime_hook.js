@@ -17,10 +17,13 @@ const preparedSelections = new Map();
 let activePresetTransaction = null;
 let nativePresetModulesPromise = null;
 let activeStreamingSource = null;
+let activeJsonSource = null;
 let preparationSequence = 0;
 const pendingRequests = new Map();
 export function clearRuntimeHookState() {
+    preparationSequence++;
     clearTauriRequestObservations();
+    activeJsonSource?.finish();
     restoreStreamingSource();
     pendingRequests.clear();
     discardAllPreparedSelections('runtime-clear');
@@ -228,6 +231,49 @@ function lendNativeSource(lease) {
         [key]: { configurable: true, enumerable: original.enumerable, get: read, set: release },
         toJSON: { configurable: true, writable: true, value: serialize },
     });
+}
+
+// 1.19.1 extracts fields in the promise chain following response.json().
+// Wait for the body first, then lend only the source until the next task.
+function prepareJsonParsing(response, pending, member, signal) {
+    if (pending.stream || isTauriTavernHost() || !Object.isExtensible(response)) return;
+    const settings = context().chatCompletionSettings;
+    const source = providerParsingSource(member.provider);
+    if (!settings || source === pending.connectionSource || typeof response.json !== 'function') return;
+    // OpenRouter already reads both fields and also handles images and signatures.
+    if (source === 'custom' && pending.connectionSource === 'openrouter') return;
+    const read = response.json;
+    const descriptor = Object.getOwnPropertyDescriptor(response, 'json');
+    if (descriptor && !descriptor.configurable) return;
+    async function readJson(...args) {
+        if (response.json === readJson) {
+            if (descriptor) Object.defineProperty(response, 'json', descriptor);
+            else delete response.json;
+        }
+        const data = await read.apply(this, args);
+        if (signal?.aborted || pending.sequence !== preparationSequence || activePresetTransaction ||
+            activeStreamingSource || activeJsonSource || context().chatCompletionSettings !== settings ||
+            settings.chat_completion_source !== pending.connectionSource) return data;
+        const lease = { settings, source, finish };
+        function finish() {
+            if (activeJsonSource !== lease) return;
+            activeJsonSource = null;
+            clearTimeout(lease.timer);
+            signal?.removeEventListener('abort', finish);
+            lease.release?.();
+        }
+        activeJsonSource = lease;
+        try {
+            lendNativeSource(lease);
+            lease.timer = setTimeout(finish, 0);
+            signal?.addEventListener('abort', finish, { once: true });
+        } catch (error) {
+            finish();
+            recordPluginError('restore', error);
+        }
+        return data;
+    }
+    Object.defineProperty(response, 'json', { configurable: true, writable: true, value: readJson });
 }
 
 // The native stream parser reads oai_settings on every chunk, after READY.
@@ -1107,6 +1153,7 @@ async function fetchWithMember(input, init, pending, picked, member, retryIndex,
         try {
             await retainStreamingSource(pending, member, requestInit?.signal, observation?.bound ? observation : null);
             checkRequestSignal(init?.signal);
+            prepareJsonParsing(checkedResponse, pending, member, requestInit?.signal);
         } catch (error) {
             observation?.dispose();
             throw error;
@@ -1448,7 +1495,7 @@ function bindRetryFetch(onStatus) {
         }
         retryDebug('trace-matched', { traceId: traced.traceId, type: pending.type });
         const signal = traced.init?.signal;
-        if (pending.stream && !isTauriTavernHost()) {
+        if (!isTauriTavernHost()) {
             pending.connectionSource = context().chatCompletionSettings?.chat_completion_source;
         }
         const onAbort = () => {
@@ -1485,6 +1532,7 @@ async function prepareGenerationSelection(type, options, dryRun) {
     if (dryRun || !TEXT_GENERATION_TYPES.has(String(type || ''))) return;
     if (options?.quietImage === true || String(options?.quiet_prompt || '').trim()) return;
 
+    activeJsonSource?.finish();
     restoreStreamingSource();
 
     cleanupPreparedSelections();

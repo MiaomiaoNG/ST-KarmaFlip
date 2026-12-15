@@ -10,9 +10,10 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.44';
+const UPDATE_NOTICE_VERSION = '1.2.46';
 const UPDATE_NOTICE_TEXT = `2026年12月15日更新内容：
-1.修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成时，原生思维链不显示的问题。
+1.修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成，以及使用 OpenAI 兼容、Gemini、Claude 接口非流式生成时，因解析来源不匹配导致原生思维链不显示的问题。
+2.“选择 API 名称”列表新增搜索栏，支持按名称搜索并显示匹配数量。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月4日更新内容：
 1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
@@ -3596,15 +3597,16 @@ function openOptionPicker(input, options, title, onPick, config = {}) {
             box.append(`<div class="kf-mobile-option" data-value="${esc(option.value)}">${esc(option.label)}</div>`);
         }
     }
-    box.append('<div class="kf-picker-empty" id="kf-picker-empty" hidden>未找到匹配模型</div>');
+    const searchTarget = config.kind === 'api-name' ? 'API 名称' : '模型';
+    box.append(`<div class="kf-picker-empty" id="kf-picker-empty" hidden>未找到匹配的${searchTarget}</div>`);
     box.data('kfOptions', unique);
     box.off('click.kfDrop').on('click.kfDrop', '.kf-mobile-option', function () {
-        choose(String($(this).data('value')));
+        choose($(this).attr('data-value'));
     }).on('click.kfDrop', '.kf-option-delete', async function (event) {
         event.preventDefault();
         event.stopPropagation();
         const row = $(this).closest('.kf-mobile-option-row');
-        const value = String(row.data('value') || '');
+        const value = row.attr('data-value');
         const item = (box.data('kfOptions') || []).find(option => option.value === value)?.item || { name: value };
         if (!await confirmDeletion(`删除 API 预设“${item.name || value}”，并移除所有组合中关联的条目？`)) return;
         const result = config.onDelete?.(item, value);
@@ -3613,10 +3615,12 @@ function openOptionPicker(input, options, title, onPick, config = {}) {
         box.data('kfOptions', nextOptions);
         row.remove();
         if (!nextOptions.length) closeDropdown();
+        else if (searchable) filterOptionPicker(box, nextOptions, searchInput.val());
     });
     const searchable = config.searchable === true;
     const search = $('#kf-dropdown-search').prop('hidden', !searchable);
     const searchInput = $('#kf-dropdown-search-input')
+        .attr('aria-label', `搜索${searchTarget}`)
         .attr('placeholder', config.searchPlaceholder || '搜索关键词')
         .val('')
         .off('.kfDropSearch');
@@ -3685,6 +3689,8 @@ function openEntryNamePicker(state, row, input, rerender) {
         persistNow(state);
     }, {
         kind: 'api-name',
+        searchable: true,
+        searchPlaceholder: '搜索 API 名称',
         deletable: true,
         onDelete: (item) => {
             const deleted = deleteSavedApiEntry(state, item);

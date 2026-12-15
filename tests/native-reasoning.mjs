@@ -27,7 +27,7 @@ const env = vm.createContext({
     oai_settings: settings, main_api: 'openai', SillyTavern: { getContext: () => ctx },
     URL, performance, DOMException, setTimeout, clearTimeout, location: new URL('https://test.invalid/'),
     makeId: () => String(++id), getRuntimeScope: () => ({}), pushLog() {},
-    markRequestSuccess() {}, markRequestFailure: () => 1,
+    markRequestSuccess() {}, markRequestFailure: () => 1, clearTauriRequestObservations() {},
     recordPluginError: name => assert.fail(name),
     fetch: async (url, init) => {
         requests.push({ url, body: JSON.parse(init.body), source: settings.chat_completion_source });
@@ -64,6 +64,7 @@ function restored(source = 'openai') {
     assert.equal(Object.hasOwn(settings, 'toJSON'), false);
     assert.equal(Object.getOwnPropertyDescriptor(settings, 'chat_completion_source').writable, true);
     assert.equal(vm.runInContext('activeStreamingSource', env), null);
+    assert.equal(vm.runInContext('activeJsonSource', env), null);
 }
 for (const [provider, route, parser] of [['open', 'openai', 'custom'], ['gemini', 'makersuite', 'makersuite'], ['claude', 'claude', 'claude']]) {
     assert.equal(env.providerSource(provider), route);
@@ -151,11 +152,54 @@ assert.equal(settings.chat_completion_source, 'claude');
 changed.controller.abort();
 restored('claude');
 const json = { choices: [{ message: { reasoning_content: 'native' } }] };
-for (const source of ['custom', 'openai']) {
-    settings.chat_completion_source = source;
-    replies = [Response.json(json)];
-    const data = await (await send(false).result).json();
-    restored(source);
-    assert.equal(env.extractReasoningFromData(data), source === 'custom' ? 'native' : '');
+const tick = () => new Promise(done => setTimeout(done, 5));
+const formats = [
+    ['open', 'custom', json],
+    ['open', 'custom', { choices: [{ message: { reasoning: 'native' } }] }],
+    ['gemini', 'makersuite', { responseContent: { parts: [{ thought: true, text: 'native' }] } }],
+    ['claude', 'claude', { content: [{ type: 'thinking', thinking: 'native' }] }],
+];
+for (const [provider, parser, payload] of formats) {
+    member.provider = provider;
+    for (const source of ['custom', 'openai', 'makersuite', 'claude']) {
+        settings.chat_completion_source = source;
+        const reply = Response.json(payload);
+        replies = [new Response('failed', { status: 503 }), reply];
+        const turn = send(false);
+        assert.equal(await turn.result, reply);
+        restored(source);
+        assert.equal(requests.at(-1).body.chat_completion_source, env.providerSource(provider));
+        const data = await reply.json();
+        await Promise.resolve();
+        assert.deepEqual(data, payload);
+        assert.equal(settings.chat_completion_source, parser);
+        assert.equal(env.extractReasoningFromData(data), 'native');
+        assert.equal(JSON.parse(JSON.stringify(settings)).chat_completion_source, source);
+        assert.equal(Object.hasOwn(reply, 'json'), false);
+        await tick();
+        restored(source);
+    }
 }
+member.provider = 'open';
+for (const action of ['abort', 'changed', 'write', 'invalid', 'clear']) {
+    settings.chat_completion_source = 'openai';
+    replies = [action === 'invalid' ? new Response('{') : Response.json(json)];
+    const turn = send(false);
+    const reply = await turn.result;
+    if (action === 'changed') settings.chat_completion_source = 'claude';
+    if (action === 'invalid') await assert.rejects(reply.json());
+    else await reply.json();
+    if (action === 'abort') turn.controller.abort();
+    if (action === 'clear') env.clearRuntimeHookState();
+    if (action === 'write') settings.chat_completion_source = 'claude';
+    if (action === 'abort' || action === 'clear') restored();
+    await tick();
+    restored(['changed', 'write'].includes(action) ? 'claude' : 'openai');
+}
+settings.chat_completion_source = 'openai';
+replies = [Response.json(json)];
+const stale = await send(false).result;
+env.clearRuntimeHookState();
+await stale.json();
+restored();
 console.log('PASS native routing, retry, reasoning, isolation, save, end, abort, error and non-streaming');
