@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Floor trace regression</title>
+<style>body { margin:0 } .mesIDDisplay { float:right; color:purple } div { font-size:25px }</style>
+<div id="chat"><div class="mes" mesid="1"><span class="mesIDDisplay">#1</span></div></div>
+<output>RUNNING</output>
+<script type="module">
+// Serve on an isolated origin. Exercise real IndexedDB and shadow DOM.
+import * as trace from '../src/floor_trace.js';
+const output = document.querySelector('output');
+const number = document.querySelector('.mesIDDisplay');
+const account = new Map();
+const ctx = { chatId: 'test', chat: [{ is_user: true }], accountStorage: {
+    getItem: key => account.get(key), setItem: (key, value) => account.set(key, value),
+    removeItem: key => account.delete(key),
+} };
+const roots = new WeakMap();
+const attach = Element.prototype.attachShadow;
+Element.prototype.attachShadow = function (options) {
+    const root = attach.call(this, options);
+    roots.set(this, root);
+    return root;
+};
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+const tick = () => new Promise(done => setTimeout(done, 10));
+const bubble = () => document.querySelector('[role=status]');
+async function check(expected) {
+    trace.hideFloorTrace();
+    number.click();
+    for (let i = 0; i < (expected ? 120 : 10) && !bubble(); i++) await tick();
+    const text = roots.get(bubble())?.textContent;
+    assert(text === expected, 'expected ' + expected + ', got ' + text);
+    if (bubble()) {
+        const rect = bubble().getBoundingClientRect();
+        assert(rect.left >= 0 && rect.right <= innerWidth, 'overflow');
+        number.click();
+        assert(!bubble(), 'toggle');
+    }
+}
+function write(type, model, time) {
+    const token = trace.beginFloorTrace(ctx, type);
+    trace.acceptFloorTrace(token, model);
+    const data = { send_date: 'date-' + time, gen_finished: new Date(time), mes: 'answer' };
+    if (['normal', 'regenerate'].includes(type)) ctx.chat.push(data);
+    else Object.assign(ctx.chat.at(-1), data);
+    trace.receiveFloorTrace(ctx, ctx.chat.length - 1, type === 'continue' ? 'appendFinal' : type);
+}
+try {
+    trace.bindFloorTrace(() => ctx, true);
+    ctx.groupId = 'group';
+    ctx.characters = [{ avatar: 'a' }, { avatar: 'b' }];
+    ctx.characterId = 0;
+    write('normal', 'model-A', 1);
+    ctx.characterId = 1;
+    await check('model-A');
+    const a = structuredClone(ctx.chat[1]);
+    write('swipe', 'model-B', 2);
+    const b = structuredClone(ctx.chat[1]);
+    await check('model-B');
+    Object.assign(ctx.chat[1], a);
+    await check('model-A');
+    write('continue', 'model-C', 3);
+    await check('model-A → model-C');
+    ctx.chat = JSON.parse(JSON.stringify(ctx.chat));
+    ctx.chat.shift();
+    number.parentElement.setAttribute('mesid', '0');
+    await check('model-A → model-C');
+    Object.assign(ctx.chat[0], b);
+    await check('model-B');
+    ctx.chat.pop();
+    write('regenerate', 'model-D', 4);
+    await check('model-D');
+    const old = trace.beginFloorTrace(ctx, 'continue');
+    const retry = trace.beginFloorTrace(ctx, 'continue');
+    trace.acceptFloorTrace(retry, 'retry-model');
+    trace.acceptFloorTrace(old, 'stale-model');
+    ctx.chat[0].gen_finished = new Date(1234);
+    trace.receiveFloorTrace(ctx, 0, 'continue');
+    await check('model-D → retry-model');
+    ctx.chatId = 'other';
+    await check();
+    ctx.chatId = 'test';
+    document.body.classList.add('no-mesIDDisplay');
+    await check();
+    document.body.classList.remove('no-mesIDDisplay');
+    trace.bindFloorTrace(null, false);
+    await check();
+    trace.bindFloorTrace(() => ctx, true);
+    await check('model-D → retry-model');
+    write('continue', 'model-E', 5);
+    await trace.clearFloorTraces(ctx);
+    await check();
+    assert(!account.size, 'account key');
+    assert(!(await indexedDB.databases()).some(db => db.name.startsWith('ST-KarmaFlip.floorTrace.')), 'database cleanup');
+    output.textContent = 'PASS';
+} catch (error) {
+    output.textContent = 'FAIL ' + error.stack;
+} finally {
+    Element.prototype.attachShadow = attach;
+}
+</script>

@@ -1,14 +1,17 @@
 ﻿import { clearQrAssistantData, initUI } from './src/ui_manager.js';
 import { clearRuntimeHookState, installRuntimeHook } from './src/runtime_hook.js';
 import { removePluginData } from './src/plugin_state_store.js';
+import { bindFloorTrace, clearFloorTraces } from './src/floor_trace.js';
 
 let dataCleaned = false;
 
 export function cleanExtensionData() {
     dataCleaned = true;
+    bindFloorTrace(null, false);
     removePluginData();
     clearQrAssistantData();
     clearRuntimeHookState();
+    return clearFloorTraces(window.SillyTavern.getContext());
 }
 
 const KarmaFlip = (() => {

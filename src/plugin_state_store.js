@@ -72,6 +72,7 @@ export function getDefaultState() {
         ui: {
             updateNoticeSeenVersion: '',
             compactApiEntries: false,
+            floorTraceEnabled: false,
         },
         runtime: {},
         logs: [],
@@ -293,6 +294,7 @@ function normalizeState(raw) {
         ...(s.ui || {}),
         updateNoticeSeenVersion: String(s.ui?.updateNoticeSeenVersion || ''),
         compactApiEntries: s.ui?.compactApiEntries === true,
+        floorTraceEnabled: s.ui?.floorTraceEnabled === true,
     };
     s.logs = [];
     return s;
@@ -438,6 +440,7 @@ function createPersistedState(source) {
             ...(base.ui || {}),
             updateNoticeSeenVersion: String(base?.ui?.updateNoticeSeenVersion || ''),
             compactApiEntries: base?.ui?.compactApiEntries === true,
+            floorTraceEnabled: base?.ui?.floorTraceEnabled === true,
         },
     };
 }

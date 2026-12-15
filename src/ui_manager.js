@@ -1,6 +1,7 @@
 import { bindApiOverrideToFloor, clearApiLock, clearApiOverride, clearLogs, createExportSnapshot, enableStatePersistence, getActivePool, getApiOverrideState, getRuntimeScope, getUsageStats, loadState, normalizeThemeSizes, patchActivePoolId, patchEnabledState, patchEntryCollapsedState, patchEntryEnabledState, patchPoolMode, patchPoolNoConsecutive, patchUpdateNoticeSeenVersion, resetAllPluginData, saveState, saveStateDebounced, setApiLock, setPendingApiOverride, toInt } from './plugin_state_store.js';
 import { buildFixedSequence, pityRemainingRounds, previewRandomCandidates, reconcileMemberCooldown } from './router.js';
 import { clearRuntimeHookState } from './runtime_hook.js';
+import { bindFloorTrace, clearFloorTraces } from './floor_trace.js';
 import { makeId, nextFrame, replaceNode } from './compat.js';
 import { diagnosticText, getPluginErrors, formatPluginError } from './runtime_diagnostics.js';
 
@@ -10,10 +11,11 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.46';
+const UPDATE_NOTICE_VERSION = '1.2.47';
 const UPDATE_NOTICE_TEXT = `2026年12月15日更新内容：
 1.修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成，以及使用 OpenAI 兼容、Gemini、Claude 接口非流式生成时，因解析来源不匹配导致原生思维链不显示的问题。
 2.“选择 API 名称”列表新增搜索栏，支持按名称搜索并显示匹配数量。
+3.在“设置 → 提醒”中新增“楼层 API 溯源”。开启后，点击酒馆楼层编号可查看本插件请求的模型名称。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月4日更新内容：
 1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
@@ -2182,6 +2184,7 @@ function populateSettingsControls(state) {
     $('#kf-failure-auto-switch-enabled').prop('checked', state.failure?.autoSwitchEnabled !== false);
     $('#kf-failure-alert-enabled').prop('checked', !!state.failure?.alertEnabled);
     $('#kf-model-alert-enabled').prop('checked', !!state.failure?.modelAlertEnabled);
+    $('#kf-floor-trace-enabled').prop('checked', !!state.ui?.floorTraceEnabled);
     $('#kf-shortcut-mode-enabled').prop('checked', state.shortcuts?.modeEnabled !== false);
     $('#kf-shortcut-power-enabled').prop('checked', state.shortcuts?.powerEnabled !== false);
     $('#kf-shortcut-api-enabled').prop('checked', state.shortcuts?.apiEnabled === true);
@@ -3124,6 +3127,7 @@ function readFailureSettingsDraft() {
         autoSwitchEnabled: $('#kf-failure-auto-switch-enabled').prop('checked'),
         alertEnabled: $('#kf-failure-alert-enabled').prop('checked'),
         modelAlertEnabled: $('#kf-model-alert-enabled').prop('checked'),
+        floorTraceEnabled: $('#kf-floor-trace-enabled').prop('checked'),
         compactApiEntries: $('#kf-compact-api-entries').prop('checked'),
         shortcuts: {
             modeEnabled: $('#kf-shortcut-mode-enabled').prop('checked'),
@@ -3141,6 +3145,7 @@ function sameFailureSettings(state, draft) {
         && (state.failure?.autoSwitchEnabled !== false) === draft.autoSwitchEnabled
         && !!state.failure?.alertEnabled === draft.alertEnabled
         && !!state.failure?.modelAlertEnabled === draft.modelAlertEnabled
+        && !!state.ui?.floorTraceEnabled === draft.floorTraceEnabled
         && (state.ui?.compactApiEntries === true) === draft.compactApiEntries
         && (state.shortcuts?.modeEnabled !== false) === draft.shortcuts.modeEnabled
         && (state.shortcuts?.powerEnabled !== false) === draft.shortcuts.powerEnabled
@@ -3156,6 +3161,10 @@ function applyFailureSettingsDraft(state, draft) {
     state.failure.alertEnabled = draft.alertEnabled;
     state.failure.modelAlertEnabled = draft.modelAlertEnabled;
     state.ui = state.ui || {};
+    if (state.ui.floorTraceEnabled !== draft.floorTraceEnabled) {
+        state.ui.floorTraceEnabled = draft.floorTraceEnabled;
+        bindFloorTrace(() => window.SillyTavern.getContext(), draft.floorTraceEnabled);
+    }
     state.ui.compactApiEntries = draft.compactApiEntries;
     state.shortcuts = state.shortcuts || {};
     state.shortcuts.modeEnabled = draft.shortcuts.modeEnabled;
@@ -4582,7 +4591,9 @@ function bind(state, rerender, setStatus) {
     $('#kf-settings-confirm').off('click.kf').on('click.kf', () => saveFailureSettingsFromModal(state, rerender, setStatus));
     $('#kf-clear-all-data').off('click.kf').on('click.kf', () => showModal('kf-reset-data-modal'));
     $('#kf-reset-data-cancel').off('click.kf').on('click.kf', () => closeModal('kf-reset-data-modal'));
-    $('#kf-reset-data-confirm').off('click.kf').on('click.kf', () => {
+    $('#kf-reset-data-confirm').off('click.kf').on('click.kf', async () => {
+        bindFloorTrace(null, false);
+        const clearing = clearFloorTraces(window.SillyTavern.getContext());
         clearRuntimeHookState();
         resetAllPluginData(state);
         const pool = getActivePool(state);
@@ -4593,6 +4604,13 @@ function bind(state, rerender, setStatus) {
         rerender();
         ensureChatShortcut(state, rerender, setStatus);
         ensureFloatingButton(state, rerender, setStatus);
+        try {
+            await clearing;
+        } catch {
+            showToast('设置已重置，本机楼层溯源记录清除失败，请关闭其他酒馆窗口后重试', 'error');
+            setStatus('楼层溯源记录清除失败');
+            return;
+        }
         showToast('插件全部数据已清除，已恢复默认设置', 'info', 3200);
         setStatus('全部数据已清除');
     });
@@ -4820,6 +4838,7 @@ export async function initUI(setStatus) {
     window.STKarmaFlip?.floatingCleanup?.();
     document.getElementById(FLOATING_ROOT_ID)?.remove();
     const state = loadState();
+    bindFloorTrace(() => window.SillyTavern.getContext(), state.ui?.floorTraceEnabled);
     void populatePluginVersion();
     const pool = getActivePool(state);
     let changed = false;

@@ -1,6 +1,7 @@
 import { bindApiOverrideToFloor, clearFloorApiBinding, clearPendingApiOverride, getActivePool, getApiOverrideState, getRuntimeScope, loadState, pushLog, toInt } from './plugin_state_store.js';
 import { disableMemberByFailure, markRequestFailure, markRequestSuccess, pickMember, snapshotPickState } from './router.js';
 import { makeId } from './compat.js';
+import { beginFloorTrace, acceptFloorTrace, receiveFloorTrace, resetTraceRequest, hideFloorTrace } from './floor_trace.js';
 import { recordPluginError } from './runtime_diagnostics.js';
 import { beginTauriRequest, clearTauriRequestObservations } from './tauri_request_observer.js';
 
@@ -1011,6 +1012,7 @@ function makeTraceId() {
 function startPendingRequest(state, pool, picked, member, type, messageId, forced = false, locked = false, stream = false) {
     const id = makeTraceId();
     pendingRequests.set(id, {
+        trace: state.ui?.floorTraceEnabled ? beginFloorTrace(context(), type) : null,
         id,
         state,
         pool,
@@ -1173,6 +1175,7 @@ async function fetchWithMember(input, init, pending, picked, member, retryIndex,
             recordSuccess();
             observation?.dispose();
         }
+        if (pending.trace) acceptFloorTrace(pending.trace, member.model);
         return { ok: true, response: checkedResponse };
     }
     const count = recordFailure(businessFailure.detail);
@@ -1213,6 +1216,7 @@ async function handleTavernNextBatchRequest(input, init, onStatus) {
     const picked = prepared.picked;
     const state = prepared.state;
     const batchPending = {
+        trace: state.ui?.floorTraceEnabled ? beginFloorTrace(context(), type) : null,
         id: `batch-${prepared.token}`, state, member, picked, type: `${type}-batch`, messageId,
         stream: true, batch: true, sequence: prepared.token, processor: context().streamingProcessor || null,
     };
@@ -1240,6 +1244,7 @@ async function handleTavernNextBatchRequest(input, init, onStatus) {
     }
 
     if (response?.ok) {
+        if (batchPending.trace) acceptFloorTrace(batchPending.trace, member.model);
         markRequestSuccess(state, prepared.pool, member, `${type}-batch|${Date.now()}`, { forced: !!prepared.override });
         if (prepared.override && prepared.override.source !== 'lock') {
             bindApiOverrideToFloor(state, prepared.pool.id, member.id, messageId);
@@ -1532,6 +1537,7 @@ async function prepareGenerationSelection(type, options, dryRun) {
     if (dryRun || !TEXT_GENERATION_TYPES.has(String(type || ''))) return;
     if (options?.quietImage === true || String(options?.quiet_prompt || '').trim()) return;
 
+    resetTraceRequest();
     activeJsonSource?.finish();
     restoreStreamingSource();
 
@@ -1681,6 +1687,11 @@ function bindChatCompletionSettings(onStatus, force = false, reason = 'startup')
 
     boundEventSource = eventSource;
     bindGenerationLifecycle(eventSource, eventTypes);
+    addRuntimeEventBinding(eventSource, eventTypes.MESSAGE_RECEIVED, (id, type) => receiveFloorTrace(context(), id, type));
+    addRuntimeEventBinding(eventSource, eventTypes.CHAT_CHANGED, resetTraceRequest);
+    for (const name of [eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_DELETED, eventTypes.MESSAGE_UPDATED]) {
+        addRuntimeEventBinding(eventSource, name, hideFloorTrace);
+    }
     addRuntimeEventBinding(eventSource, eventTypes.GENERATION_ENDED, finishStreamingSource);
     addRuntimeEventBinding(eventSource, eventTypes.GENERATION_STOPPED, finishStreamingSource);
 

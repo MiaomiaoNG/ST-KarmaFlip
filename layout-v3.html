@@ -180,6 +180,10 @@
                         <div class="kf-settings-copy"><span class="kf-settings-label">模型提醒</span><small>每轮抽选模型后显示提示</small></div>
                         <label class="kf-square-check"><input type="checkbox" id="kf-model-alert-enabled"><span class="kf-square-box"></span></label>
                     </div>
+                    <div class="kf-settings-row">
+                        <div class="kf-settings-copy"><span class="kf-settings-label">楼层 API 溯源</span><small>在本机记录请求模型。开启酒馆的“显示消息楼层”后，点击楼层编号查看</small></div>
+                        <label class="kf-square-check"><input type="checkbox" id="kf-floor-trace-enabled" aria-label="楼层 API 溯源"><span class="kf-square-box"></span></label>
+                    </div>
                 </section>
 
                 <section class="kf-settings-group">
@@ -274,7 +278,7 @@
     <div class="kf-modal-overlay" id="kf-reset-data-modal">
         <section class="kf-modal-box">
             <header class="kf-modal-header"><h2>确认清除全部数据</h2></header>
-            <div class="kf-modal-body"><div class="kf-modal-message">此操作会删除全部组合、API 条目、插件设置、美化偏好、聊天 API 锁定、日志与运行记录，并恢复默认状态。该操作无法撤销。</div></div>
+            <div class="kf-modal-body"><div class="kf-modal-message">此操作会删除全部组合、API 条目、插件设置、美化偏好、聊天 API 锁定、日志、运行记录与本机楼层溯源记录，并恢复默认状态。该操作无法撤销。</div></div>
             <footer class="kf-modal-footer kf-modal-actions-two"><button class="kf-action-btn kf-secondary-btn" id="kf-reset-data-cancel" type="button">取消</button><button class="kf-action-btn kf-danger-fill-btn" id="kf-reset-data-confirm" type="button">确认清除</button></footer>
         </section>
     </div>
