@@ -11,11 +11,12 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.47';
+const UPDATE_NOTICE_VERSION = '1.2.48';
 const UPDATE_NOTICE_TEXT = `2026年12月15日更新内容：
 1.修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成，以及使用 OpenAI 兼容、Gemini、Claude 接口非流式生成时，因解析来源不匹配导致原生思维链不显示的问题。
 2.“选择 API 名称”列表新增搜索栏，支持按名称搜索并显示匹配数量。
 3.在“设置 → 提醒”中新增“楼层 API 溯源”。开启后，点击酒馆楼层编号可查看本插件请求的模型名称。
+4.楼层溯源气泡新增指向编号的尾巴，可根据屏幕空间上下翻转，改善不同主题下的点击和定位。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月4日更新内容：
 1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。

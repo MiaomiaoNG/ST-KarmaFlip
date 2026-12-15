@@ -131,26 +131,74 @@ export function hideFloorTrace() {
     popup = null;
     window.removeEventListener('scroll', hideFloorTrace, true);
     window.removeEventListener('resize', hideFloorTrace);
+    window.visualViewport?.removeEventListener('resize', hideFloorTrace);
+    window.visualViewport?.removeEventListener('scroll', hideFloorTrace);
 }
 
-function show(anchor, models) {
+// Theme grids and generated prefixes can make the wrapper much wider than #123.
+function numberRect(anchor) {
+    const range = document.createRange();
+    range.selectNodeContents(anchor);
+    const rect = range.getBoundingClientRect();
+    return rect.width && rect.height ? rect : anchor.getBoundingClientRect();
+}
+
+function clickedNumber(event) {
+    const direct = event.target.closest?.('#chat .mes[mesid] .mesIDDisplay');
+    if (direct) return direct;
+    // Some themes put a decorative layer over the number. Only hit-test the
+    // clicked message, never other rows or interactive controls.
+    if (!event.detail || event.target.closest?.('.mes_text,button,a,input,textarea,select,[contenteditable=true]')) return null;
+    const anchor = event.target.closest?.('#chat .mes[mesid]')?.querySelector('.mesAvatarWrapper .mesIDDisplay');
+    if (!anchor) return null;
+    const rect = numberRect(anchor);
+    return rect.width && event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom ? anchor : null;
+}
+
+function show(anchor, models, point) {
+    const rect = numberRect(anchor);
+    const view = window.visualViewport;
+    const left = (view?.offsetLeft ?? 0) + 10;
+    const top = (view?.offsetTop ?? 0) + 10;
+    const right = left + (view?.width || innerWidth) - 20;
+    const bottom = top + (view?.height || innerHeight) - 20;
+    const visible = rect.width && rect.height;
+    if (!visible && !point) return;
+    const x = visible ? rect.left + rect.width / 2 : point.x;
+    const above = (visible ? rect.top : point.y) - 11;
+    const below = (visible ? rect.bottom : point.y) + 11;
+    if (x < left - 10 || x > right + 10 || below < top || above > bottom) return;
+    const space = Math.max(above - top, bottom - below);
+    if (space < 36 || right - left < 48) return;
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const label = document.createElement('div');
     label.textContent = models.join(' → ');
-    label.style.cssText = 'font:500 13px/1.5 system-ui;color:white;background:#252934f5;border:1px solid #ffffff38;border-radius:10px;padding:7px 11px;box-shadow:0 3px 15px #0003;overflow-wrap:anywhere';
-    root.append(label);
-    host.style.cssText = 'all:initial;position:fixed;z-index:2147483646;pointer-events:none;width:max-content;max-width:min(360px, calc(100vw - 16px));left:0;top:0';
+    label.style.cssText = `font:500 13px/1.5 system-ui;color:white;background:#292d38;border-radius:12px;padding:8px 12px;box-sizing:border-box;max-height:${space}px;overflow:auto;overflow-wrap:anywhere;box-shadow:0 3px 14px #0003`;
+    const tail = document.createElement('div');
+    root.append(label, tail);
+    host.style.cssText = `all:initial!important;position:fixed!important;display:block!important;z-index:2147483646!important;pointer-events:none!important;width:max-content!important;max-width:${Math.min(360, right - left)}px!important;visibility:hidden!important;left:0!important;top:0!important`;
     host.setAttribute('role', 'status');
+    if (typeof host.showPopover === 'function') host.popover = 'manual';
     document.body.append(host);
-    const rect = anchor.getBoundingClientRect();
+    if (host.popover) host.showPopover();
     const { width, height } = host.getBoundingClientRect();
-    host.style.left = Math.max(8, Math.min(innerWidth - width - 8, rect.left + (rect.width - width) / 2)) + 'px';
-    host.style.top = Math.max(8, rect.top >= height + 16 ? rect.top - height - 8 : Math.min(rect.bottom + 8, innerHeight - height - 8)) + 'px';
+    const up = above - top >= height;
+    const start = Math.max(left, Math.min(right - width, x - width / 2));
+    const tip = x - start;
+    const base = Math.max(17, Math.min(width - 17, tip));
+    tail.style.cssText = `position:absolute;left:-10px;width:calc(100% + 20px);height:10px;background:#292d38;${up ? 'top' : 'bottom'}:calc(100% - 1px);clip-path:polygon(${base + 2}px 0,${tip + 10}px 100%,${base + 18}px 0);transform:scaleY(${up ? 1 : -1})`;
+    if (label.scrollHeight > label.clientHeight) label.style.pointerEvents = 'auto';
+    host.style.setProperty('left', start + 'px', 'important');
+    host.style.setProperty('top', (up ? above - height : below) + 'px', 'important');
+    host.style.setProperty('visibility', 'visible', 'important');
     popup = host;
     popup.anchor = anchor;
     window.addEventListener('scroll', hideFloorTrace, { capture: true, passive: true });
     window.addEventListener('resize', hideFloorTrace);
+    view?.addEventListener('resize', hideFloorTrace);
+    view?.addEventListener('scroll', hideFloorTrace, { passive: true });
 }
 
 export function bindFloorTrace(getContext, enabled) {
@@ -159,7 +207,7 @@ export function bindFloorTrace(getContext, enabled) {
     listener = null;
     if (!enabled) return;
     listener = event => {
-        const anchor = event.target.closest?.('#chat .mes[mesid] .mesIDDisplay');
+        const anchor = clickedNumber(event);
         const same = anchor && popup?.anchor === anchor;
         if (popup) hideFloorTrace();
         else revision++;
@@ -170,6 +218,7 @@ export function bindFloorTrace(getContext, enabled) {
         const key = messageKey(chatKey(ctx), ctx.chat?.[id]);
         if (!key) return;
         const ticket = revision;
+        const point = event.detail ? { x: event.clientX, y: event.clientY } : null;
         enqueue(async () => {
             const name = databaseName(ctx, false);
             if (!name || ticket !== revision) return;
@@ -177,7 +226,7 @@ export function bindFloorTrace(getContext, enabled) {
             const current = getContext();
             if (ticket !== revision || !models?.length || !anchor.isConnected ||
                 key !== messageKey(chatKey(current), current.chat?.[id])) return;
-            show(anchor, models);
+            show(anchor, models, point);
         });
     };
     document.addEventListener('click', listener, true);
