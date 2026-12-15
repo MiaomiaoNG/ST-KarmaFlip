@@ -24,7 +24,7 @@ Element.prototype.attachShadow = function (options) {
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
 const tick = () => new Promise(done => setTimeout(done, 10));
 const bubble = () => document.querySelector('[role=status]');
-async function check(expected) {
+async function check(expected, palette) {
     trace.hideFloorTrace();
     number.click();
     for (let i = 0; i < (expected ? 120 : 10) && !bubble(); i++) await tick();
@@ -38,7 +38,15 @@ async function check(expected) {
         const range = document.createRange();
         range.selectNodeContents(number);
         const target = range.getBoundingClientRect();
-        const tip = parseFloat(tail.style.clipPath.split(',')[1]);
+        const arrow = tail.firstElementChild;
+        const tip = arrow.points.getItem(1).x;
+        if (palette) {
+            const label = getComputedStyle(tail.previousElementSibling);
+            const rgb = hex => 'rgb(' + hex.slice(1).match(/../g).map(v => parseInt(v, 16)).join(', ') + ')';
+            assert(label.color === rgb(palette.onSecondary), 'adaptive text');
+            assert(label.backgroundColor === rgb(palette.secondary) && label.borderTopColor === rgb(palette.primary), 'bubble colors');
+            assert(arrow.getAttribute('stroke') === palette.primary && arrow.getAttribute('fill') === palette.secondary, 'tail colors');
+        }
         assert(Math.abs(bounds.left + tip - target.left - target.width / 2) < 1, 'tail alignment');
         assert(Math.min(Math.abs(bounds.bottom - target.top), Math.abs(bounds.top - target.bottom)) < 4, 'tail direction');
         number.click();
@@ -60,6 +68,13 @@ try {
     ctx.characterId = 0;
     write('normal', 'model-A', 1);
     ctx.characterId = 1;
+    for (const palette of [
+        { primary: '#2572ae', secondary: '#f1ffff', onSecondary: '#202938' },
+        { primary: '#ff8855', secondary: '#272130', onSecondary: '#f7f9fc' },
+    ]) {
+        trace.setFloorTraceTheme(palette);
+        await check('model-A', palette);
+    }
     await check('model-A');
     const override = document.createElement('style');
     override.textContent = 'body > div[role=status]{top:0!important;left:0!important;transform:scale(.5)!important;transition:all 1s!important}';

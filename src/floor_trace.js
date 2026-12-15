@@ -6,6 +6,13 @@ let pending = null;
 let popup = null;
 let revision = 0;
 let listener;
+const defaults = { primary: '#1677ff', secondary: '#ffffff', onSecondary: '#202938' };
+let colors = defaults;
+
+export function setFloorTraceTheme(palette) {
+    colors = [palette?.primary, palette?.secondary, palette?.onSecondary].every(value => /^#[\da-f]{6}$/i.test(value))
+        ? palette : defaults;
+}
 
 function chatKey(ctx) {
     const id = ctx.chatId ?? ctx.getCurrentChatId?.();
@@ -175,9 +182,10 @@ function show(anchor, models, point) {
     const root = host.attachShadow({ mode: 'closed' });
     const label = document.createElement('div');
     label.textContent = models.join(' → ');
-    label.style.cssText = `font:500 13px/1.5 system-ui;color:white;background:#292d38;border-radius:12px;padding:8px 12px;box-sizing:border-box;max-height:${space}px;overflow:auto;overflow-wrap:anywhere;box-shadow:0 3px 14px #0003`;
-    const tail = document.createElement('div');
-    root.append(label, tail);
+    const { primary, secondary, onSecondary } = colors;
+    label.style.cssText = `font:500 13px/1.5 system-ui;color:${onSecondary};background:${secondary};border:1px solid ${primary};border-radius:12px;padding:7px 11px;box-sizing:border-box;max-height:${space}px;overflow:auto;overflow-wrap:anywhere;box-shadow:0 3px 14px #0003`;
+    const tail = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    root.append(label);
     host.style.cssText = `all:initial!important;position:fixed!important;display:block!important;z-index:2147483646!important;pointer-events:none!important;width:max-content!important;max-width:${Math.min(360, right - left)}px!important;visibility:hidden!important;left:0!important;top:0!important`;
     host.setAttribute('role', 'status');
     if (typeof host.showPopover === 'function') host.popover = 'manual';
@@ -188,7 +196,15 @@ function show(anchor, models, point) {
     const start = Math.max(left, Math.min(right - width, x - width / 2));
     const tip = x - start;
     const base = Math.max(17, Math.min(width - 17, tip));
-    tail.style.cssText = `position:absolute;left:-10px;width:calc(100% + 20px);height:10px;background:#292d38;${up ? 'top' : 'bottom'}:calc(100% - 1px);clip-path:polygon(${base + 2}px 0,${tip + 10}px 100%,${base + 18}px 0);transform:scaleY(${up ? 1 : -1})`;
+    // An open polyline fills the join over the border without stroking its base.
+    tail.style.cssText = `position:absolute;left:-10px;width:calc(100% + 20px);height:11px;${up ? 'top' : 'bottom'}:calc(100% - 1.5px);transform:scaleY(${up ? 1 : -1})`;
+    const arrow = document.createElementNS(tail.namespaceURI, 'polyline');
+    arrow.setAttribute('points', `${base + 2},0 ${tip + 10},10 ${base + 18},0`);
+    arrow.setAttribute('stroke', primary);
+    arrow.setAttribute('stroke-linejoin', 'round');
+    arrow.setAttribute('fill', secondary);
+    tail.append(arrow);
+    root.append(tail);
     if (label.scrollHeight > label.clientHeight) label.style.pointerEvents = 'auto';
     host.style.setProperty('left', start + 'px', 'important');
     host.style.setProperty('top', (up ? above - height : below) + 'px', 'important');

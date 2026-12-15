@@ -1,7 +1,7 @@
 import { bindApiOverrideToFloor, clearApiLock, clearApiOverride, clearLogs, createExportSnapshot, enableStatePersistence, getActivePool, getApiOverrideState, getRuntimeScope, getUsageStats, loadState, normalizeThemeSizes, patchActivePoolId, patchEnabledState, patchEntryCollapsedState, patchEntryEnabledState, patchPoolMode, patchPoolNoConsecutive, patchUpdateNoticeSeenVersion, resetAllPluginData, saveState, saveStateDebounced, setApiLock, setPendingApiOverride, toInt } from './plugin_state_store.js';
 import { buildFixedSequence, pityRemainingRounds, previewRandomCandidates, reconcileMemberCooldown } from './router.js';
 import { clearRuntimeHookState } from './runtime_hook.js';
-import { bindFloorTrace, clearFloorTraces } from './floor_trace.js';
+import { bindFloorTrace, clearFloorTraces, setFloorTraceTheme } from './floor_trace.js';
 import { makeId, nextFrame, replaceNode } from './compat.js';
 import { diagnosticText, getPluginErrors, formatPluginError } from './runtime_diagnostics.js';
 
@@ -11,12 +11,13 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.48';
+const UPDATE_NOTICE_VERSION = '1.2.49';
 const UPDATE_NOTICE_TEXT = `2026年12月15日更新内容：
 1.修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成，以及使用 OpenAI 兼容、Gemini、Claude 接口非流式生成时，因解析来源不匹配导致原生思维链不显示的问题。
 2.“选择 API 名称”列表新增搜索栏，支持按名称搜索并显示匹配数量。
 3.在“设置 → 提醒”中新增“楼层 API 溯源”。开启后，点击酒馆楼层编号可查看本插件请求的模型名称。
 4.楼层溯源气泡新增指向编号的尾巴，可根据屏幕空间上下翻转，改善不同主题下的点击和定位。
+5.楼层溯源气泡和尾巴跟随插件主题，使用辅色填充、主色描边，文字随底色自动切换深浅。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月4日更新内容：
 1.TT 流式请求等待首事件最多 250 毫秒，超时后把响应交回酒馆，继续跟踪已认领请求的结果。
@@ -440,7 +441,7 @@ function buildThemeStyle(theme) {
         '--kf-underline-color': palette.primary,
         '--kf-underline-rgb': primaryRgb,
     };
-    return { mode: palette.mode, properties: Object.entries(variables) };
+    return { mode: palette.mode, palette, properties: Object.entries(variables) };
 }
 
 function setThemeVars(target, { mode, properties }) {
@@ -2104,6 +2105,7 @@ function applyThemeVisual(theme = {}) {
     if (!root) return;
     const targets = [root, ...MODAL_IDS.map(id => document.getElementById(id)), document.getElementById('kf-toast-layer'), document.getElementById(FLOATING_BUTTON_ID)].filter(Boolean);
     const style = buildThemeStyle(theme);
+    setFloorTraceTheme(style.palette);
     for (const target of targets) setThemeVars(target, style);
 }
 
