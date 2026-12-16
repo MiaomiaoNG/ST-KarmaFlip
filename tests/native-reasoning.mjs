@@ -233,4 +233,27 @@ for (const [provider, parser, payload] of formats) {
         }
     }
 }
-console.log('PASS native routing, retry, reasoning, isolation, save, end, abort, error and non-streaming');
+for (const retry of [false, true]) {
+    let writer;
+    const live = new Response(new ReadableStream({ start(controller) { writer = controller; } }),
+        { headers: { 'content-type': 'application/json' } });
+    let clones = 0;
+    live.clone = () => { clones++; throw new Error('unexpected stream clone'); };
+    replies = retry ? [new Response('failed', { status: 503 }), live] : [live];
+    const turn = send();
+    try {
+        assert.equal(await turn.result, live);
+        assert.equal(clones, 0);
+        assert.equal(live.body.locked || live.bodyUsed, false);
+        writer.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+        writer.close();
+        assert.equal(await live.text(), 'data: [DONE]\n\n');
+    } finally {
+        turn.controller.abort();
+    }
+}
+replies = [Response.json({ error: { message: 'retry' } }), Response.json({ ok: true })];
+const jsonTurn = send(false);
+assert.deepEqual(await (await jsonTurn.result).json(), { ok: true });
+jsonTurn.controller.abort();
+console.log('PASS native routing, retry, reasoning, isolation, save, end, abort, error, mislabeled streams and non-streaming');

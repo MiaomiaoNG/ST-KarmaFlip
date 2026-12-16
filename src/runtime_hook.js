@@ -1138,7 +1138,10 @@ async function fetchWithMember(input, init, pending, picked, member, retryIndex,
                 : (pending.stream ? { failed: false, reason: 'tauritavern-structured-stream' } : await responseBusinessFailure(response, requestInit.signal, observation.completion));
         } else {
             observation?.dispose();
-            businessFailure = await responseBusinessFailure(response, requestInit.signal);
+            // A proxy can label a live stream as JSON. Never drain it before native playback.
+            businessFailure = response.ok && pending.stream && !isTauriTavernHost()
+                ? { failed: false, reason: 'stream-pass' }
+                : await responseBusinessFailure(response, requestInit.signal);
         }
     } catch (error) {
         observation?.dispose();

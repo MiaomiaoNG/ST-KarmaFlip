@@ -5,7 +5,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "MiaoMiao",
-  "version": "1.2.52",
+  "version": "1.2.53",
   "homePage": "https://github.com/MiaomiaoNG/ST-KarmaFlip",
   "auto_update": true,
   "hooks": {

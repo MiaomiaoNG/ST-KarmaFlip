@@ -11,10 +11,11 @@ const HOT_SAVE_DELAY = 1000;
 const STRUCTURE_SAVE_DELAY = 5000;
 const ENTRY_DRAG_HOLD_MS = 450;
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const UPDATE_NOTICE_VERSION = '1.2.52';
+const UPDATE_NOTICE_VERSION = '1.2.53';
 const NOTICE_HISTORY_LIMIT = 5;
 const UPDATE_NOTICE_TEXT = `2026年12月16日更新内容：
 【修复】原版酒馆解析回复时沿用本轮思维链开关，避免绑定预设恢复后漏掉思考内容。
+【修复】原版酒馆使用流式生成时，避免因反代将响应标为 JSON 而等到生成结束才显示内容。
 `;
 const UPDATE_NOTICE_HISTORY_TEXT = `2026年12月15日更新内容：
 【修复】修复原版 SillyTavern 使用 OpenAI 兼容接口流式生成，以及使用 OpenAI 兼容、Gemini、Claude 接口非流式生成时，因解析来源不匹配导致原生思维链不显示的问题。
