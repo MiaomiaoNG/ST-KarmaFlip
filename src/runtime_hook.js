@@ -214,24 +214,39 @@ async function nativePresetModules() {
 // Native saveSettings serializes oai_settings directly, even during streaming.
 // Expose the parser to live reads only. Any explicit write (even the same
 // value) gives the setting back to the host without losing abort tracking.
+function needsThoughtOverride(settings, pending) {
+    return typeof pending.includeThoughts === 'boolean' && settings.show_thoughts === pending.previousThoughts &&
+        settings.show_thoughts !== pending.includeThoughts;
+}
+
 function lendNativeSource(lease) {
-    const { settings, source } = lease;
-    const key = 'chat_completion_source';
-    const original = Object.getOwnPropertyDescriptor(settings, key);
-    if (!original?.configurable || !original.writable || !Object.isExtensible(settings) || 'toJSON' in settings) return;
-    const read = () => source;
-    const serialize = () => ({ ...settings, [key]: original.value });
-    function release(value) {
+    const { settings, source, pending } = lease;
+    if (!Object.isExtensible(settings) || 'toJSON' in settings) return;
+    const originals = {};
+    const releases = [];
+    const serialize = () => ({ ...settings, ...originals });
+    lease.release = () => {
+        for (const release of releases) release();
         if (settings.toJSON === serialize) delete settings.toJSON;
-        if (Object.getOwnPropertyDescriptor(settings, key)?.get === read) {
-            Object.defineProperty(settings, key, { ...original, value });
+    };
+    function lend(key, value) {
+        const original = Object.getOwnPropertyDescriptor(settings, key);
+        if (!original?.configurable || !original.writable || original.value === value) return;
+        const read = () => value;
+        function release(next) {
+            delete originals[key];
+            if (Object.getOwnPropertyDescriptor(settings, key)?.get === read) {
+                Object.defineProperty(settings, key, { ...original, value: next });
+            }
+            if (!Object.keys(originals).length && settings.toJSON === serialize) delete settings.toJSON;
         }
+        originals[key] = original.value;
+        releases.push(() => release(original.value));
+        Object.defineProperty(settings, key, { configurable: true, enumerable: original.enumerable, get: read, set: release });
     }
-    lease.release = () => release(original.value);
-    Object.defineProperties(settings, {
-        [key]: { configurable: true, enumerable: original.enumerable, get: read, set: release },
-        toJSON: { configurable: true, writable: true, value: serialize },
-    });
+    lend('chat_completion_source', source);
+    if (needsThoughtOverride(settings, pending)) lend('show_thoughts', pending.includeThoughts);
+    if (releases.length) Object.defineProperty(settings, 'toJSON', { configurable: true, writable: true, value: serialize });
 }
 
 // 1.19.1 extracts fields in the promise chain following response.json().
@@ -239,10 +254,11 @@ function lendNativeSource(lease) {
 function prepareJsonParsing(response, pending, member, signal) {
     if (pending.stream || isTauriTavernHost() || !Object.isExtensible(response)) return;
     const settings = context().chatCompletionSettings;
-    const source = providerParsingSource(member.provider);
-    if (!settings || source === pending.connectionSource || typeof response.json !== 'function') return;
+    let source = providerParsingSource(member.provider);
+    if (!settings || typeof response.json !== 'function') return;
     // OpenRouter already reads both fields and also handles images and signatures.
-    if (source === 'custom' && pending.connectionSource === 'openrouter') return;
+    if (source === 'custom' && pending.connectionSource === 'openrouter') source = 'openrouter';
+    if (source === pending.connectionSource && !needsThoughtOverride(settings, pending)) return;
     const read = response.json;
     const descriptor = Object.getOwnPropertyDescriptor(response, 'json');
     if (descriptor && !descriptor.configurable) return;
@@ -255,7 +271,7 @@ function prepareJsonParsing(response, pending, member, signal) {
         if (signal?.aborted || pending.sequence !== preparationSequence || activePresetTransaction ||
             activeStreamingSource || activeJsonSource || context().chatCompletionSettings !== settings ||
             settings.chat_completion_source !== pending.connectionSource) return data;
-        const lease = { settings, source, finish };
+        const lease = { settings, source, pending, finish };
         function finish() {
             if (activeJsonSource !== lease) return;
             activeJsonSource = null;
@@ -337,7 +353,7 @@ async function retainStreamingSource(pending, member, signal, observation) {
     activeStreamingSource = lease;
     try {
         const changedDuringFetch = native && pending.connectionSource !== undefined && pending.connectionSource !== lease.previousSource;
-        if (!changedDuringFetch && source !== lease.previousSource) {
+        if (!changedDuringFetch && (source !== lease.previousSource || (native && needsThoughtOverride(oaiSettings, pending)))) {
             if (native) lendNativeSource(lease);
             else oaiSettings.chat_completion_source = source;
             if (oaiSettings.chat_completion_source !== source) recordPluginError('stream-mismatch');
@@ -1009,9 +1025,10 @@ function makeTraceId() {
     return makeId('kf');
 }
 
-function startPendingRequest(state, pool, picked, member, type, messageId, forced = false, locked = false, stream = false) {
+function startPendingRequest(state, pool, picked, member, type, messageId, forced = false, locked = false, stream = false, includeThoughts, effort) {
     const id = makeTraceId();
     pendingRequests.set(id, {
+        includeThoughts, effort,
         trace: state.ui?.floorTraceEnabled ? beginFloorTrace(context(), type) : null,
         id,
         state,
@@ -1079,6 +1096,10 @@ async function fetchWithMember(input, init, pending, picked, member, retryIndex,
     let tauriRequest = null;
     try {
         requestInit = usesInitialBody ? init : makeRetryInit(init, member);
+        if (window.STKarmaFlip?.reasoningDiagnostics === true && !isTauriTavernHost() && typeof pending.includeThoughts === 'boolean') {
+            console.debug('[KarmaFlip] 思维链请求', { route: providerSource(member.provider), stream: pending.stream, retryIndex,
+                include: pending.includeThoughts, effort: pending.effort, parser: providerParsingSource(member.provider) });
+        }
         if (isTauriTavernHost()) {
             tauriRequest = beginTauriRequest(requestInit);
             if (tauriRequest) requestInit = tauriRequest.init;
@@ -1501,7 +1522,9 @@ function bindRetryFetch(onStatus) {
         retryDebug('trace-matched', { traceId: traced.traceId, type: pending.type });
         const signal = traced.init?.signal;
         if (!isTauriTavernHost()) {
-            pending.connectionSource = context().chatCompletionSettings?.chat_completion_source;
+            const settings = context().chatCompletionSettings;
+            pending.connectionSource = settings?.chat_completion_source;
+            pending.previousThoughts = settings?.show_thoughts;
         }
         const onAbort = () => {
             logCancellation(pending);
@@ -1687,7 +1710,15 @@ function bindChatCompletionSettings(onStatus, force = false, reason = 'startup')
 
     boundEventSource = eventSource;
     bindGenerationLifecycle(eventSource, eventTypes);
-    addRuntimeEventBinding(eventSource, eventTypes.MESSAGE_RECEIVED, (id, type) => receiveFloorTrace(context(), id, type));
+    addRuntimeEventBinding(eventSource, eventTypes.MESSAGE_RECEIVED, (id, type) => {
+        const current = context();
+        receiveFloorTrace(current, id, type);
+        if (window.STKarmaFlip?.reasoningDiagnostics === true && TEXT_GENERATION_TYPES.has(type)) {
+            console.debug('[KarmaFlip] 酒馆消息思维链长度', { id,
+                handler: current.streamingProcessor?.reasoningHandler?.reasoning?.length,
+                message: current.chat?.[id]?.extra?.reasoning?.length ?? 0 });
+        }
+    });
     addRuntimeEventBinding(eventSource, eventTypes.CHAT_CHANGED, resetTraceRequest);
     for (const name of [eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_DELETED, eventTypes.MESSAGE_UPDATED]) {
         addRuntimeEventBinding(eventSource, name, hideFloorTrace);
@@ -1735,7 +1766,8 @@ function bindChatCompletionSettings(onStatus, force = false, reason = 'startup')
                 showRuntimeToast('绑定预设未能及时应用，本轮已使用酒馆当前预设；API 配置仍正常生效。', 'warning', 4200);
             }
             patchGenerateData(generateData, member);
-            generateData[TRACE_FIELD] = startPendingRequest(state, requestPool, picked, member, type, messageId, !!override, override?.source === 'lock', generateData.stream === true);
+            generateData[TRACE_FIELD] = startPendingRequest(state, requestPool, picked, member, type, messageId, !!override,
+                override?.source === 'lock', generateData.stream === true, generateData.include_reasoning, generateData.reasoning_effort);
             queueLog(state, { event: 'pick', trigger: type, mode: picked.detail.mode, apiName: member.name, apiUrl: member.apiUrl, model: member.model, messageId, success: true });
             showModelAlert(state, member);
             const pickLabel = override?.source === 'lock' ? '锁定' : (override ? '指定' : '命中');

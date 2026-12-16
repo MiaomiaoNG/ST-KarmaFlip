@@ -25,12 +25,13 @@ let replies = [];
 let id = 0;
 const env = vm.createContext({
     oai_settings: settings, main_api: 'openai', SillyTavern: { getContext: () => ctx },
-    URL, performance, DOMException, setTimeout, clearTimeout, location: new URL('https://test.invalid/'),
+    URL, Headers, performance, DOMException, setTimeout, clearTimeout, location: new URL('https://test.invalid/'),
     makeId: () => String(++id), getRuntimeScope: () => ({}), pushLog() {},
     markRequestSuccess() {}, markRequestFailure: () => 1, clearTauriRequestObservations() {},
     recordPluginError: name => assert.fail(name),
     fetch: async (url, init) => {
-        requests.push({ url, body: JSON.parse(init.body), source: settings.chat_completion_source });
+        requests.push({ url, body: JSON.parse(init.body), source: settings.chat_completion_source,
+            headers: init.headers });
         assert.ok(replies.length, 'unexpected fetch');
         return replies.shift();
     },
@@ -47,14 +48,14 @@ vm.runInContext(runtime + '\nnativePresetModules = async () => ({oaiSettings: oa
 
 const member = { id: 'api', provider: 'open', apiUrl: 'https://example.invalid/v1', key: 'test', model: 'test-model' };
 const endpoint = '/api/backends/chat-completions/generate';
-function send(stream = true) {
+function send(stream = true, include) {
     ctx.streamingProcessor = stream ? { isFinished: false, isStopped: false } : null;
     const controller = new AbortController();
     const state = { failure: { retryCount: 1, retryDelaySeconds: 0 } };
     const picked = { member, detail: { mode: 'random' } };
-    const body = { stream, messages: [], type: 'normal' };
+    const body = { stream, messages: [], type: 'normal', include_reasoning: include };
     env.patchGenerateData(body, member);
-    body.karmaflip_trace_id = env.startPendingRequest(state, {}, picked, member, 'normal', 1, true, true, stream);
+    body.karmaflip_trace_id = env.startPendingRequest(state, {}, picked, member, 'normal', 1, true, true, stream, include);
     const result = env.fetch(endpoint, { signal: controller.signal, body: JSON.stringify(body) });
     return { result, controller, processor: ctx.streamingProcessor };
 }
@@ -202,4 +203,34 @@ const stale = await send(false).result;
 env.clearRuntimeHookState();
 await stale.json();
 restored();
+for (const [provider, parser, payload] of formats) {
+    member.provider = provider;
+    member.model = provider === 'gemini' ? 'gemini-4-neon' : provider === 'claude' ? 'proxy/claude-sonnet-4-5' : 'test-model';
+    const frame = provider === 'gemini' ? { candidates: [{ content: payload.responseContent }] }
+        : provider === 'claude' ? { delta: { thinking: 'native' } } : { choices: [{ delta: payload.choices[0].message }] };
+    for (const source of ['custom', 'openai', 'makersuite', 'claude']) {
+        for (const stream of [true, false]) for (const include of [true, false]) {
+            settings.chat_completion_source = source;
+            settings.show_thoughts = !include;
+            const response = stream ? sse() : Response.json(payload);
+            replies = [new Response('failed', { status: 503 }), response];
+            const turn = send(stream, include);
+            assert.equal(await turn.result, response);
+            assert.equal(response.bodyUsed, false);
+            for (const request of requests.slice(-2)) {
+                assert.equal(request.body.model, member.model);
+                assert.equal(request.headers, undefined, 'no extra headers on initial request or retry');
+            }
+            const state = { reasoning: '' };
+            if (stream) env.getStreamingReply(frame, state);
+            else state.reasoning = env.extractReasoningFromData(await response.json());
+            assert.equal(settings.chat_completion_source, parser);
+            assert.equal(state.reasoning, include ? 'native' : '');
+            assert.equal(JSON.parse(JSON.stringify(settings)).show_thoughts, !include);
+            turn.controller.abort();
+            assert.equal(settings.show_thoughts, !include);
+            restored(source);
+        }
+    }
+}
 console.log('PASS native routing, retry, reasoning, isolation, save, end, abort, error and non-streaming');
